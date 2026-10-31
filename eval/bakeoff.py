@@ -67,6 +67,9 @@ BLOCK = 50
 # the chunk texts and the queries timed to price a model, a sample is enough for a ratio
 SPEED_CHUNKS = 200
 SPEED_QUERIES = 100
+# the build is offline and has no latency contract: the worker's 30 s limit for one batch is too
+# short for bge base on this machine (the first run stopped on it after 1 h 23 min)
+BAKEOFF_EMBED_TIMEOUT_S = 1800.0
 
 
 @dataclass(frozen=True)
@@ -586,6 +589,7 @@ async def run_on_dev_stack(config: BakeoffConfig, specs: Sequence[ModelSpec], th
             model_revision=spec.model_revision,
             bm25_avg_len=settings.bm25_avg_len,
             embed_threads=threads,
+            embed_timeout_s=BAKEOFF_EMBED_TIMEOUT_S,
         )
         query_settings = settings.model_copy(
             update={
@@ -593,6 +597,7 @@ async def run_on_dev_stack(config: BakeoffConfig, specs: Sequence[ModelSpec], th
                 "dense_model": spec.dense_model,
                 "dense_dim": spec.dense_dim,
                 "model_revision": spec.model_revision,
+                "embed_timeout_s": BAKEOFF_EMBED_TIMEOUT_S,
             }
         )
         embedder = build_onnx_embedder(build_settings)
