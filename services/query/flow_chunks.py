@@ -4,7 +4,8 @@ Two retrievers run at the same time, each "encode the query, then search Qdrant"
 timeout, and neither groups: a ranking here is a list of chunks. The two chunk rankings are fused
 with reciprocal rank fusion, keyed by the chunk, so two chunks of one product stay two separate
 results. An optional list of product ids restricts the search to products already shown. This flow
-shares no handler code with Flow S, only the primitives.
+shares no handler code with Flow S, only the primitives. With rerank asked for, the fused chunks
+are reordered by a cross encoder score; without one the fusion order stays.
 """
 
 import asyncio
@@ -20,6 +21,7 @@ from libs.schemas.documents import DocId
 from services.query.api_models import ErrorBody, ValidationFailedBody
 from services.query.encoder import QueryEncoder
 from services.query.primitives import Hit, QueryText, Retrieval, Unavailable, rrf
+from services.query.rerank import Reranker, RerankFallbackReason, RerankUnavailable
 from services.query.search import Filters, QdrantSearch
 from services.query.settings import QuerySettings
 
@@ -34,6 +36,8 @@ class ChunkRequest(BaseModel):
     per_retriever_limit: int | None = Field(default=None, ge=1, le=100)
     # only these products, for a follow up question about products already shown
     doc_ids: list[DocId] = Field(default_factory=list, max_length=100)
+    # score the chunks with the cross encoder and return them in that order, plain callers skip it
+    rerank: bool = False
 
 
 class ChunkResult(BaseModel):
@@ -48,13 +52,20 @@ class ChunkResult(BaseModel):
     # 1-based rank in each retriever's list, None when that retriever did not return the chunk
     dense_rank: int | None
     sparse_rank: int | None
+    # the cross encoder score and the place after reranking (1 is best, over the scored chunks),
+    # None when no rerank ran and for a chunk whose pair was too long to score
+    rerank_score: float | None = None
+    rerank_rank: int | None = None
 
 
 class ChunkResponse(BaseModel):
     request_id: str
     chunks: list[ChunkResult]
-    # the retrievers left out of this answer: dense, sparse
+    # the parts left out of this answer: dense, sparse, rerank
     degraded: list[str]
+    # the chunks whose question and text together were too long for the cross encoder: not sent
+    # to it and never cut, they stay in chunks after the scored ones and are listed here as well
+    rerank_skipped: list[str] = Field(default_factory=list)
     timings_ms: dict[str, float]
 
 
@@ -65,11 +76,13 @@ class ChunkFlow:
         search: QdrantSearch,
         settings: QuerySettings,
         metrics: QueryMetrics,
+        reranker: Reranker | None = None,
     ) -> None:
         self._encoder = encoder
         self._search = search
         self._settings = settings
         self._metrics = metrics
+        self._reranker = reranker
 
     async def run(self, request: ChunkRequest, request_id: str) -> ChunkResponse:
         filters = Filters(doc_ids=tuple(request.doc_ids))
@@ -125,8 +138,70 @@ class ChunkFlow:
         fuse_seconds = time.perf_counter() - started
         self._metrics.stage_seconds.labels(flow="chunks", stage="fuse").observe(fuse_seconds)
         timings["fuse"] = fuse_seconds * 1000
+
+        # the cross encoder stage, only when the caller asked for it and there is something to score
+        rerank_skipped: list[str] = []
+        if request.rerank and chunks:
+            rerank_started = time.perf_counter()
+            fallback_reason: RerankFallbackReason | None = None
+            # one score per chunk in the order of the fused list, None for a pair that was too long
+            scores: list[float | None] = []
+            # the chunks whose pair was too long, in fusion order, they stay in the answer
+            unscored: list[ChunkResult] = []
+            if self._reranker is None:
+                fallback_reason = "not_configured"
+            else:
+                try:
+                    scores = await self._reranker.score(
+                        request.query, [chunk.text for chunk in chunks]
+                    )
+                    if len(scores) != len(chunks):
+                        raise ValueError("the reranker returned a different number of scores")
+                except RerankUnavailable as error:
+                    fallback_reason = error.reason
+                except Exception as error:
+                    # the type only, an error message may hold the query or a payload
+                    log.warning(
+                        "rerank failed", extra={"fields": {"error_type": type(error).__name__}}
+                    )
+                    fallback_reason = "error"
+            if fallback_reason is None:
+                unscored = [
+                    chunk for chunk, score in zip(chunks, scores, strict=True) if score is None
+                ]
+                rerank_skipped = [chunk.point_id for chunk in unscored]
+                self._metrics.rerank_skipped.inc(len(unscored))
+                # nothing could be scored, so the rerank did nothing for this request
+                if len(unscored) == len(chunks):
+                    fallback_reason = "all_skipped"
+            if fallback_reason is not None:
+                # the fusion order stays, the caller is told and the reason is counted
+                degraded.append("rerank")
+                self._metrics.rerank_fallbacks.labels(reason=fallback_reason).inc()
+            else:
+                scored = [
+                    (chunk, score)
+                    for chunk, score in zip(chunks, scores, strict=True)
+                    if score is not None
+                ]
+                # best first, python's sort keeps the fusion order between equal scores
+                scored.sort(key=lambda pair: -pair[1])
+                # the scored chunks first with their place, the unscored ones after them
+                chunks = [
+                    chunk.model_copy(update={"rerank_score": score, "rerank_rank": rank})
+                    for rank, (chunk, score) in enumerate(scored, start=1)
+                ] + unscored
+                rerank_seconds = time.perf_counter() - rerank_started
+                self._metrics.stage_seconds.labels(flow="chunks", stage="rerank").observe(
+                    rerank_seconds
+                )
+                timings["rerank"] = rerank_seconds * 1000
         return ChunkResponse(
-            request_id=request_id, chunks=chunks, degraded=degraded, timings_ms=timings
+            request_id=request_id,
+            chunks=chunks,
+            degraded=degraded,
+            rerank_skipped=rerank_skipped,
+            timings_ms=timings,
         )
 
     async def _retrieve(

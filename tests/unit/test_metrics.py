@@ -48,6 +48,8 @@ QUERY: dict[str, tuple[str, tuple[str, ...]]] = {
     "query_admission_waiting": ("gauge", ()),
     "query_admission_shed": ("counter", ()),
     "query_degraded": ("counter", ("flow", "retriever")),
+    "query_rerank_fallback": ("counter", ("reason",)),
+    "query_rerank_skipped": ("counter", ()),
 }
 
 

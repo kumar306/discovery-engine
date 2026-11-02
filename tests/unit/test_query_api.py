@@ -2,7 +2,9 @@
 
 import ast
 import asyncio
+import logging
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,7 @@ from services.query.encoder import SparseQuery
 from services.query.flow_chunks import ChunkFlow
 from services.query.flow_search import SearchFlow
 from services.query.primitives import Hit
+from services.query.rerank import RerankFallbackReason, RerankUnavailable
 from services.query.search import Filters
 from services.query.settings import QuerySettings
 
@@ -106,16 +109,43 @@ class FakeSearch:
         return await self._answer("chunks", using, filters, limit, self.chunks)
 
 
+class FakeReranker:
+    """Stands in for the cross encoder. A chunk's score is looked up by the first words of its text.
+
+    hit() writes the text 'p1 chunk 1 word word ...', so the key of that chunk is 'p1 chunk 1'.
+    A chunk with no entry gets 0.0, an entry of None means the pair was too long and not scored.
+    """
+
+    def __init__(self, scores: dict[str, float | None] | None = None) -> None:
+        self.scores = scores or {}
+        # raise this instead of answering
+        self.error: BaseException | None = None
+        # answer with only this many scores, to test a reranker that miscounts
+        self.answer_length: int | None = None
+        # one entry per call: the question and the texts it was given
+        self.calls: list[tuple[str, list[str]]] = []
+
+    async def score(self, question: str, texts: Sequence[str]) -> list[float | None]:
+        self.calls.append((question, list(texts)))
+        if self.error is not None:
+            raise self.error
+        answer = [self.scores.get(text.split(" word")[0], 0.0) for text in texts]
+        return answer if self.answer_length is None else answer[: self.answer_length]
+
+
 class Rig:
-    def __init__(self, probes: dict[str, Any] | None = None, **settings: Any) -> None:
+    def __init__(
+        self, probes: dict[str, Any] | None = None, reranker: Any = None, **settings: Any
+    ) -> None:
         self.settings = QuerySettings(**settings)
         self.encoder = FakeEncoder()
         self.search = FakeSearch()
+        self.reranker = reranker
         self.registry = CollectorRegistry()
         metrics = QueryMetrics(self.registry)
         self.app: FastAPI = create_app(
             SearchFlow(self.encoder, self.search, self.settings, metrics),  # type: ignore[arg-type]
-            ChunkFlow(self.encoder, self.search, self.settings, metrics),  # type: ignore[arg-type]
+            ChunkFlow(self.encoder, self.search, self.settings, metrics, self.reranker),  # type: ignore[arg-type]
             self.settings,
             metrics,
             self.registry,
@@ -132,6 +162,10 @@ class Rig:
         value = self.registry.get_sample_value(
             "query_degraded_total", {"flow": flow, "retriever": retriever}
         )
+        return value or 0.0
+
+    def rerank_fallback_count(self, reason: str) -> float:
+        value = self.registry.get_sample_value("query_rerank_fallback_total", {"reason": reason})
         return value or 0.0
 
 
@@ -586,7 +620,7 @@ async def test_a_search_that_times_out_is_not_counted_as_a_search_time() -> None
     assert timings["sparse"] >= 40
 
 
-async def test_the_stage_label_has_only_the_seven_agreed_values() -> None:
+async def test_the_stage_label_has_only_the_eight_agreed_values() -> None:
     rig = Rig(retriever_timeout_s=0.05)
     both_retrievers_answer(rig)
     rig.encoder.dense_error = RuntimeError("boom")
@@ -595,12 +629,14 @@ async def test_the_stage_label_has_only_the_seven_agreed_values() -> None:
     rig.search.chunks["dense"] = [hit("a")]
     await chunks(rig, {"query": "shoes"})
     seen = {
-        sample.labels["stage"]
+        (sample.labels["flow"], sample.labels["stage"])
         for family in rig.registry.collect()
         for sample in family.samples
         if sample.name == "query_stage_seconds_count"
     }
-    assert seen <= SEARCH_STAGES
+    # the chunk flow may also have the rerank stage, the search flow never does
+    assert {stage for _, stage in seen} <= SEARCH_STAGES | {"rerank"}
+    assert ("search", "rerank") not in seen
 
 
 async def test_the_chunk_flow_also_measures_encode_and_search_apart() -> None:
@@ -612,6 +648,208 @@ async def test_the_chunk_flow_also_measures_encode_and_search_apart() -> None:
     assert timings["encode_dense"] >= 190
     assert 90 <= timings["search_dense"] < 180
     assert timings["dense"] >= timings["encode_dense"] + timings["search_dense"] - 1.0
+
+
+# ---------------- the rerank stage of the chunk flow
+
+RERANK_SCORES: dict[str, float | None] = {
+    "p2 chunk 0": 0.9,
+    "p3 chunk 0": 0.5,
+    "p1 chunk 1": 0.1,
+    "p1 chunk 0": -2.0,
+}
+FUSION_ORDER = ["p1-1", "p1-0", "p3-0", "p2-0"]
+
+
+@pytest.fixture
+def reranked_rig() -> Rig:
+    rig = Rig(reranker=FakeReranker(dict(RERANK_SCORES)))
+    chunk_rankings(rig)
+    return rig
+
+
+async def test_rerank_is_off_unless_asked_for_and_the_reranker_is_not_called(
+    reranked_rig: Rig,
+) -> None:
+    body = (await chunks(reranked_rig, {"query": "shoes"})).json()
+    assert [item["point_id"] for item in body["chunks"]] == FUSION_ORDER
+    assert all(item["rerank_score"] is None for item in body["chunks"])
+    assert all(item["rerank_rank"] is None for item in body["chunks"])
+    assert (body["degraded"], body["rerank_skipped"]) == ([], [])
+    assert reranked_rig.reranker.calls == []
+
+
+async def test_rerank_orders_the_chunks_by_score_and_numbers_them_from_one(
+    reranked_rig: Rig,
+) -> None:
+    body = (await chunks(reranked_rig, {"query": "shoes", "rerank": True})).json()
+    assert [item["point_id"] for item in body["chunks"]] == ["p2-0", "p3-0", "p1-1", "p1-0"]
+    assert [item["rerank_rank"] for item in body["chunks"]] == [1, 2, 3, 4]
+    assert [item["rerank_score"] for item in body["chunks"]] == [0.9, 0.5, 0.1, -2.0]
+    # what the fusion said stays on the chunk
+    third = body["chunks"][2]
+    assert third["rrf"] == pytest.approx(1 / 62 + 1 / 61)
+    assert (third["dense_rank"], third["sparse_rank"]) == (2, 1)
+    assert (body["degraded"], body["rerank_skipped"]) == ([], [])
+
+
+async def test_equal_scores_keep_the_fusion_order() -> None:
+    # no entries, so every chunk gets 0.0
+    rig = Rig(reranker=FakeReranker())
+    chunk_rankings(rig)
+    body = (await chunks(rig, {"query": "shoes", "rerank": True})).json()
+    assert [item["point_id"] for item in body["chunks"]] == FUSION_ORDER
+    assert [item["rerank_rank"] for item in body["chunks"]] == [1, 2, 3, 4]
+
+
+async def test_the_reranker_gets_the_question_as_given_and_the_texts_in_fusion_order(
+    reranked_rig: Rig,
+) -> None:
+    await chunks(reranked_rig, {"query": "  Running SHOES ", "rerank": True})
+    assert len(reranked_rig.reranker.calls) == 1
+    question, texts = reranked_rig.reranker.calls[0]
+    assert question == "Running SHOES"
+    assert [text.split(" word")[0] for text in texts] == [
+        "p1 chunk 1",
+        "p1 chunk 0",
+        "p3 chunk 0",
+        "p2 chunk 0",
+    ]
+
+
+async def test_an_unscored_chunk_stays_after_the_scored_ones_and_is_listed() -> None:
+    rig = Rig(reranker=FakeReranker({**RERANK_SCORES, "p3 chunk 0": None}))
+    chunk_rankings(rig)
+    body = (await chunks(rig, {"query": "shoes", "rerank": True})).json()
+    assert [item["point_id"] for item in body["chunks"]] == ["p2-0", "p1-1", "p1-0", "p3-0"]
+    assert [item["rerank_rank"] for item in body["chunks"]] == [1, 2, 3, None]
+    assert [item["rerank_score"] for item in body["chunks"]] == [0.9, 0.1, -2.0, None]
+    # what the fusion said stays on the unscored chunk
+    unscored = body["chunks"][3]
+    assert unscored["rrf"] == pytest.approx(1 / 62)
+    assert (unscored["dense_rank"], unscored["sparse_rank"]) == (None, 2)
+    assert body["rerank_skipped"] == ["p3-0"]
+    assert body["degraded"] == []
+    assert rig.registry.get_sample_value("query_rerank_skipped_total") == 1.0
+    assert rig.rerank_fallback_count("all_skipped") == 0
+
+
+async def test_an_unscored_chunk_that_fusion_liked_best_ends_last() -> None:
+    rig = Rig(reranker=FakeReranker({**RERANK_SCORES, "p1 chunk 1": None}))
+    chunk_rankings(rig)
+    body = (await chunks(rig, {"query": "shoes", "rerank": True})).json()
+    assert [item["point_id"] for item in body["chunks"]] == ["p2-0", "p3-0", "p1-0", "p1-1"]
+    assert [item["rerank_rank"] for item in body["chunks"]] == [1, 2, 3, None]
+    assert body["rerank_skipped"] == ["p1-1"]
+
+
+async def test_nothing_scored_keeps_the_fusion_order_and_degrades_the_rerank() -> None:
+    rig = Rig(reranker=FakeReranker({label: None for label in RERANK_SCORES}))
+    chunk_rankings(rig)
+    response = await chunks(rig, {"query": "shoes", "rerank": True})
+    assert response.status_code == 200
+    body = response.json()
+    assert [item["point_id"] for item in body["chunks"]] == FUSION_ORDER
+    assert all(item["rerank_score"] is None for item in body["chunks"])
+    assert all(item["rerank_rank"] is None for item in body["chunks"])
+    assert body["rerank_skipped"] == FUSION_ORDER
+    assert body["degraded"] == ["rerank"]
+    assert rig.rerank_fallback_count("all_skipped") == 1
+    assert rig.registry.get_sample_value("query_rerank_skipped_total") == 4.0
+    # the stage did nothing, so it is not timed
+    assert "rerank" not in body["timings_ms"]
+    assert stage_count(rig, "chunks", "rerank") == 0.0
+
+
+async def test_rerank_without_a_reranker_falls_back_to_fusion_order_and_says_so() -> None:
+    rig = Rig()
+    chunk_rankings(rig)
+    response = await chunks(rig, {"query": "shoes", "rerank": True})
+    assert response.status_code == 200
+    body = response.json()
+    assert [item["point_id"] for item in body["chunks"]] == FUSION_ORDER
+    assert all(item["rerank_score"] is None for item in body["chunks"])
+    assert body["degraded"] == ["rerank"]
+    assert rig.rerank_fallback_count("not_configured") == 1
+
+
+@pytest.mark.parametrize("reason", ["timeout", "overloaded"])
+async def test_a_reranker_that_says_unavailable_falls_back_with_its_reason(
+    reranked_rig: Rig, reason: RerankFallbackReason
+) -> None:
+    reranked_rig.reranker.error = RerankUnavailable(reason)
+    response = await chunks(reranked_rig, {"query": "shoes", "rerank": True})
+    assert response.status_code == 200
+    body = response.json()
+    assert [item["point_id"] for item in body["chunks"]] == FUSION_ORDER
+    assert all(item["rerank_rank"] is None for item in body["chunks"])
+    assert body["degraded"] == ["rerank"]
+    assert reranked_rig.rerank_fallback_count(reason) == 1
+
+
+async def test_a_reranker_that_crashes_falls_back_and_the_log_has_the_type_only(
+    reranked_rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    reranked_rig.reranker.error = RuntimeError("secret words from the question")
+    with caplog.at_level(logging.WARNING, logger="query.chunks"):
+        response = await chunks(reranked_rig, {"query": "shoes", "rerank": True})
+    assert response.status_code == 200
+    assert response.json()["degraded"] == ["rerank"]
+    assert reranked_rig.rerank_fallback_count("error") == 1
+    records = [record for record in caplog.records if record.name == "query.chunks"]
+    assert [record.__dict__["fields"]["error_type"] for record in records] == ["RuntimeError"]
+    assert "secret" not in caplog.text
+
+
+async def test_a_reranker_with_the_wrong_number_of_scores_falls_back(reranked_rig: Rig) -> None:
+    reranked_rig.reranker.answer_length = 2
+    body = (await chunks(reranked_rig, {"query": "shoes", "rerank": True})).json()
+    assert [item["point_id"] for item in body["chunks"]] == FUSION_ORDER
+    assert body["degraded"] == ["rerank"]
+    assert reranked_rig.rerank_fallback_count("error") == 1
+
+
+async def test_nothing_to_rerank_means_no_call_and_nothing_degraded() -> None:
+    rig = Rig(reranker=FakeReranker())
+    body = (await chunks(rig, {"query": "shoes", "rerank": True})).json()
+    assert (body["chunks"], body["degraded"], body["rerank_skipped"]) == ([], [], [])
+    assert rig.reranker.calls == []
+
+
+async def test_the_rerank_stage_is_timed_once_when_it_finished_and_not_when_it_fell_back(
+    reranked_rig: Rig,
+) -> None:
+    body = (await chunks(reranked_rig, {"query": "shoes", "rerank": True})).json()
+    assert set(body["timings_ms"]) == SEARCH_STAGES | {"rerank"}
+    assert stage_count(reranked_rig, "chunks", "rerank") == 1.0
+    assert stage_count(reranked_rig, "search", "rerank") == 0.0
+
+    fallback_rig = Rig()
+    chunk_rankings(fallback_rig)
+    body = (await chunks(fallback_rig, {"query": "shoes", "rerank": True})).json()
+    assert "rerank" not in body["timings_ms"]
+    assert stage_count(fallback_rig, "chunks", "rerank") == 0.0
+
+
+@pytest.mark.parametrize("value", ["yes", 1, None], ids=["text", "number", "null"])
+async def test_rerank_must_be_a_real_boolean(reranked_rig: Rig, value: Any) -> None:
+    response = await chunks(reranked_rig, {"query": "shoes", "rerank": value})
+    assert response.status_code == 422
+    assert reranked_rig.search.calls == []
+
+
+async def test_both_retrievers_failing_is_still_a_503_and_no_rerank_is_tried(
+    reranked_rig: Rig,
+) -> None:
+    reranked_rig.search.errors[("chunks", "dense")] = RuntimeError("down")
+    reranked_rig.search.errors[("chunks", "bm25")] = RuntimeError("down")
+    response = await chunks(reranked_rig, {"query": "shoes", "rerank": True})
+    assert response.status_code == 503
+    assert reranked_rig.reranker.calls == []
+
+
+def test_flow_s_never_imports_the_reranker() -> None:
+    assert "services.query.rerank" not in imports_of(QUERY_PACKAGE / "flow_search.py")
 
 
 # ---------------- requests inside, waiting for a permit, shed (M1-19 step C)

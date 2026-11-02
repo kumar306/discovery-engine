@@ -10,9 +10,10 @@ import schemathesis
 from hypothesis import HealthCheck, settings
 
 from tests.support.schemathesis_hooks import without_blank_strings
-from tests.unit.test_query_api import Rig, hit
+from tests.unit.test_query_api import FakeReranker, Rig, hit
 
-rig = Rig()
+# one chunk cannot be scored, so a null rerank rank sits between real ones in the answers
+rig = Rig(reranker=FakeReranker({"a chunk 1": None}))
 rig.search.grouped = {"dense": [hit("a"), hit("b")], "bm25": [hit("b"), hit("c")]}
 rig.search.chunks = {"dense": [hit("a", 0), hit("a", 1)], "bm25": [hit("c", 0)]}
 schema = schemathesis.openapi.from_asgi("/openapi.json", rig.app)

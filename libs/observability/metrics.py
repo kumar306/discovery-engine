@@ -82,6 +82,7 @@ class QueryMetrics:
         # stage: dense and sparse are a whole retriever (encode, then search), encode_dense,
         # search_dense, encode_sparse and search_sparse are its two steps, fuse is the fusion;
         # a step that did not finish (it raised, or the retriever timed out) is not observed
+        # rerank is the cross encoder stage of the chunk flow, only observed when it finished
         self.stage_seconds = Histogram(
             "query_stage_seconds",
             "Time spent in one stage of a flow.",
@@ -130,6 +131,19 @@ class QueryMetrics:
             "query_degraded_total",
             "Answers served without one of the two retrievers.",
             ["flow", "retriever"],
+            registry=registry,
+        )
+        # reason: not_configured, timeout, overloaded, error or all_skipped, why no rerank happened
+        self.rerank_fallbacks = Counter(
+            "query_rerank_fallback_total",
+            "Chunk answers given in fusion order because the rerank could not run.",
+            ["reason"],
+            registry=registry,
+        )
+        # chunks not sent to the cross encoder (pair too long), they stay in the answer
+        self.rerank_skipped = Counter(
+            "query_rerank_skipped_total",
+            "Chunks not scored because the question and the chunk together were too long.",
             registry=registry,
         )
 
