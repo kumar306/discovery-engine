@@ -146,6 +146,15 @@ class QueryMetrics:
             "Chunks not scored because the question and the chunk together were too long.",
             registry=registry,
         )
+        # model: the cross encoder's name, it comes from the settings so it is a closed set, never
+        # from a request. one count per chunk whose score was NaN or infinity, the model ran and
+        # gave garbage, which is a different cause from a pair that was too long
+        self.rerank_nonfinite = Counter(
+            "query_rerank_nonfinite_total",
+            "Chunks whose cross encoder score was not a finite number.",
+            ["model"],
+            registry=registry,
+        )
 
 
 class EmbedMetrics:

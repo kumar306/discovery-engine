@@ -36,5 +36,13 @@ class QuerySettings(IndexSettings, HealthSettings):
     # threads inside, so workers times embed_threads is what one process asks of the cores
     # a guess until the aws benchmark, the worker that indexes keeps one
     encode_workers: PositiveInt = 2
+    # the cross encoder that reorders chunks, a fastembed model name, None means no reranker
+    rerank_model: str | None = None
+    # cpu threads inside one cross encoder call; workers times this is what the reranker asks
+    # of the cores. a guess until the aws benchmark
+    rerank_threads: PositiveInt = 2
+    # pairs per model call. also the longest a job that ran out of time keeps its worker thread, one
+    # batch. a guess until the aws benchmark
+    rerank_batch: PositiveInt = 32
     # characters of the best chunk shown as the snippet of a result
     snippet_chars: PositiveInt = 300

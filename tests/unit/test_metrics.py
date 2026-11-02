@@ -50,6 +50,7 @@ QUERY: dict[str, tuple[str, tuple[str, ...]]] = {
     "query_degraded": ("counter", ("flow", "retriever")),
     "query_rerank_fallback": ("counter", ("reason",)),
     "query_rerank_skipped": ("counter", ()),
+    "query_rerank_nonfinite": ("counter", ("model",)),
 }
 
 
