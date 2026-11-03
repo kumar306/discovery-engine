@@ -155,6 +155,27 @@ class QueryMetrics:
             ["model"],
             registry=registry,
         )
+        # no labels. requests inside the rerank pool right now (running or queued), read at the
+        # moment of a scrape. whether the model is loaded and warmed up: 1 or 0, a model that
+        # could not be loaded leaves the service up and every rerank falling back, this is
+        # where that shows. how long a rerank job waited in the queue in front of the model
+        # thread, a job that gives up while still queued never runs and never reports a wait
+        self.rerank_inflight = Gauge(
+            "query_rerank_inflight",
+            "Requests inside the rerank pool right now.",
+            registry=registry,
+        )
+        self.rerank_model_loaded = Gauge(
+            "query_rerank_model_loaded",
+            "1 when the cross encoder model is loaded and warmed up, 0 when it is not.",
+            registry=registry,
+        )
+        self.rerank_wait_seconds = Histogram(
+            "query_rerank_wait_seconds",
+            "Time a rerank job waited in the queue in front of the model thread.",
+            buckets=STAGE_SECONDS_BUCKETS,
+            registry=registry,
+        )
 
 
 class EmbedMetrics:

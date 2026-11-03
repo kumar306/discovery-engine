@@ -4,9 +4,15 @@ A handful of tests on purpose: the unit tests prove the machinery with fakes, th
 real model and its real tokenizer behave the way the adapter assumes.
 """
 
-import pytest
+from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+from prometheus_client import CollectorRegistry
+
+from libs.observability.metrics import QueryMetrics
 from services.query.rerank_onnx import OnnxCrossEncoder, build_onnx_cross_encoder
+from services.query.rerank_pool import build_rerank_pool
+from services.query.settings import QuerySettings
 
 MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"
 QUESTION = "running shoes for wide feet"
@@ -53,3 +59,30 @@ def test_a_pair_over_the_limit_is_none_and_its_neighbours_are_scored(
     assert scores[1] is None
     assert scores[0] is not None
     assert scores[2] is not None
+
+
+def test_two_threads_can_score_at_the_same_time_on_one_model(encoder: OnnxCrossEncoder) -> None:
+    # the rerank pool runs several threads on the one model object
+    texts = [SHOE, FRUIT, SHOE + " in blue", "usb cable"]
+    alone = encoder.score_blocking(QUESTION, texts, NEVER)
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        futures = [threads.submit(encoder.score_blocking, QUESTION, texts, NEVER) for _ in range(8)]
+        results = [future.result() for future in futures]
+    for result in results:
+        assert result == pytest.approx(alone, abs=1e-4)
+
+
+async def test_the_pool_loads_the_real_model_warms_it_up_and_scores() -> None:
+    registry = CollectorRegistry()
+    pool = build_rerank_pool(QuerySettings(rerank_model=MODEL), QueryMetrics(registry))
+    assert pool is not None
+    try:
+        await pool.start()
+        assert pool.model_loaded
+        assert registry.get_sample_value("query_rerank_model_loaded") == 1.0
+        shoe_score, fruit_score = await pool.score(QUESTION, [SHOE, FRUIT])
+        assert shoe_score is not None
+        assert fruit_score is not None
+        assert shoe_score > fruit_score
+    finally:
+        pool.close()

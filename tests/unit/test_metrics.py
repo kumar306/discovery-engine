@@ -51,6 +51,9 @@ QUERY: dict[str, tuple[str, tuple[str, ...]]] = {
     "query_rerank_fallback": ("counter", ("reason",)),
     "query_rerank_skipped": ("counter", ()),
     "query_rerank_nonfinite": ("counter", ("model",)),
+    "query_rerank_inflight": ("gauge", ()),
+    "query_rerank_model_loaded": ("gauge", ()),
+    "query_rerank_wait_seconds": ("histogram", ()),
 }
 
 

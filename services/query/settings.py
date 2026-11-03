@@ -44,5 +44,24 @@ class QuerySettings(IndexSettings, HealthSettings):
     # pairs per model call. also the longest a job that ran out of time keeps its worker thread, one
     # batch. a guess until the aws benchmark
     rerank_batch: PositiveInt = 32
+    # threads of the rerank pool, apart from the encoder's. each runs one cross encoder call using
+    # rerank_threads cpu threads, so workers times that is what the reranker asks of the cores, and
+    # it must fit the cores given to rerank: the query encoder asks for its own share too
+    # (encode_workers times embed_threads), so the pod needs about both together
+    # a guess until the aws load test (study S-E)
+    rerank_workers: PositiveInt = 2
+    # the whole rerank, queue wait included, then the answer falls back to the fusion order. the
+    # target of the degradation table, not measured, so a real model on a small cpu may miss it
+    # and fall back every time, the metric by reason shows that. a guess until the aws benchmark
+    rerank_timeout_s: PositiveFloat = 0.15
+    # requests inside the rerank pool at once, running or queued, a full pool refuses at once.
+    # equal to rerank_workers there is no queue: a third request is refused now instead of
+    # failing at the time limit. a queued job spends its own time budget waiting, so places beyond
+    # the workers only help when a job is much shorter than half the timeout
+    # a guess until the aws load test (study S-E)
+    max_inflight_rerank: PositiveInt = 2
+    # loading the model and the first call may take this long, then the service starts without
+    # a reranker. a guess, the baked model files load from local disk
+    rerank_start_timeout_s: PositiveFloat = 120.0
     # characters of the best chunk shown as the snippet of a result
     snippet_chars: PositiveInt = 300

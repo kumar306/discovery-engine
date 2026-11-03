@@ -14,6 +14,7 @@ from services.query.app import create_app
 from services.query.encoder import OnnxQueryEncoder
 from services.query.flow_chunks import ChunkFlow
 from services.query.flow_search import SearchFlow
+from services.query.rerank_pool import build_rerank_pool
 from services.query.search import QdrantSearch
 from services.query.settings import QuerySettings
 
@@ -32,6 +33,8 @@ def build(settings: QuerySettings | None = None) -> FastAPI:
     metrics.encode_queued.set_function(lambda: embedder.queued_jobs)
     encoder = OnnxQueryEncoder(embedder, settings.encode_timeout_s)
     search = QdrantSearch(qdrant_client, settings.qdrant_collection)
+    # None when no cross encoder is configured, rerank requests then fall back and say so
+    rerank_pool = build_rerank_pool(settings, metrics)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -40,9 +43,14 @@ def build(settings: QuerySettings | None = None) -> FastAPI:
         await verify_collection(qdrant_client, settings)
         # a model of the wrong size stops it here too
         await embedder.verify()
+        # a model that cannot be loaded costs the rerank only, plain search must keep working
+        if rerank_pool is not None:
+            await rerank_pool.start()
         try:
             yield
         finally:
+            if rerank_pool is not None:
+                rerank_pool.close()
             embedder.close()
             await qdrant_client.close()
 
@@ -50,7 +58,7 @@ def build(settings: QuerySettings | None = None) -> FastAPI:
     # the query path does not depend on the metadata database
     return create_app(
         SearchFlow(encoder, search, settings, metrics),
-        ChunkFlow(encoder, search, settings, metrics),
+        ChunkFlow(encoder, search, settings, metrics, rerank_pool),
         settings,
         metrics,
         registry,

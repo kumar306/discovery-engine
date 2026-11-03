@@ -18,13 +18,22 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_reranker_is_off_by_default() -> None:
     settings = QuerySettings()
     assert (settings.rerank_model, settings.rerank_threads, settings.rerank_batch) == (None, 2, 32)
+    assert settings.rerank_workers == 2
+    assert settings.rerank_timeout_s == 0.15
+    assert settings.max_inflight_rerank == 2
+    assert settings.rerank_start_timeout_s == 120.0
 
 
 def test_environment_variables_choose_the_reranker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QUERY_RERANK_MODEL", "Xenova/ms-marco-MiniLM-L-12-v2")
     monkeypatch.setenv("QUERY_RERANK_THREADS", "4")
     monkeypatch.setenv("QUERY_RERANK_BATCH", "16")
+    monkeypatch.setenv("QUERY_RERANK_WORKERS", "3")
+    monkeypatch.setenv("QUERY_RERANK_TIMEOUT_S", "0.5")
+    monkeypatch.setenv("QUERY_MAX_INFLIGHT_RERANK", "6")
     settings = QuerySettings()
+    assert (settings.rerank_workers, settings.rerank_timeout_s) == (3, 0.5)
+    assert settings.max_inflight_rerank == 6
     assert (settings.rerank_model, settings.rerank_threads, settings.rerank_batch) == (
         "Xenova/ms-marco-MiniLM-L-12-v2",
         4,
@@ -32,8 +41,18 @@ def test_environment_variables_choose_the_reranker(monkeypatch: pytest.MonkeyPat
     )
 
 
-@pytest.mark.parametrize("name", ["QUERY_RERANK_THREADS", "QUERY_RERANK_BATCH"])
-def test_threads_and_batch_must_be_positive(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+@pytest.mark.parametrize(
+    "name",
+    [
+        "QUERY_RERANK_THREADS",
+        "QUERY_RERANK_BATCH",
+        "QUERY_RERANK_WORKERS",
+        "QUERY_RERANK_TIMEOUT_S",
+        "QUERY_MAX_INFLIGHT_RERANK",
+        "QUERY_RERANK_START_TIMEOUT_S",
+    ],
+)
+def test_the_reranker_numbers_must_be_positive(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     monkeypatch.setenv(name, "0")
     with pytest.raises(ValidationError):
         QuerySettings()
