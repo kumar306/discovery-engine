@@ -1,0 +1,30 @@
+from pydantic import PositiveInt
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+# these values are only fallbacks for when an environment variable is not present in the pod
+# every number about the prompt is a starting guess, what the answers look like at each value is
+# measured later by studies, and what they cost in latency only on the aws deployment
+class RagSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="RAG_", env_file=None)
+
+    # how many chunks, at most, go into the prompt. the owner's range is 6 to 8. a guess
+    chunks_in_prompt: PositiveInt = 6
+    # at most this many chunks of one product in the prompt, None means no limit. off because
+    # nothing says a limit helps. a guess
+    max_chunks_per_product: PositiveInt | None = None
+    # the whole prompt, in estimated tokens (see estimate_tokens). a guess until the studies
+    token_budget: PositiveInt = 1500
+    # the question limit leaves room for this many chunks of the largest possible size, so even
+    # the longest question still lets one chunk into the prompt. the owner's value, a guess
+    min_chunks_in_prompt: PositiveInt = 1
+    # the service refuses to start unless a question of at least this many characters fits. a guess
+    min_question_chars: PositiveInt = 20
+    # the most words a chunk can hold, the indexing limit of 496 embedding model tokens, a word
+    # being at least one token. it sets the largest chunk the question limit must leave room for
+    chunk_max_words: PositiveInt = 496
+    # longest title, brand and color shown to the model, a chunk with a longer one is left out
+    # whole, never cut. guesses, not taken from the corpus
+    title_max_chars: PositiveInt = 300
+    brand_max_chars: PositiveInt = 100
+    color_max_chars: PositiveInt = 60
