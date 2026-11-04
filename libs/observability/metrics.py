@@ -255,3 +255,46 @@ class RelayMetrics:
             "Events written by the ingest api and not yet sent.",
             registry=registry,
         )
+
+
+class RagMetrics:
+    """What the rag service counts: one series per kind of trouble, never per question."""
+
+    def __init__(self, registry: CollectorRegistry) -> None:
+        self.query_errors = Counter(
+            "rag_query_errors_total",
+            "Answers that could not start because query failed or was too late.",
+            registry=registry,
+        )
+        # part: dense, sparse or rerank, the parts query reported as left out
+        self.degraded = Counter(
+            "rag_degraded_total",
+            "Parts of the search that query left out of an answer.",
+            ["part"],
+            registry=registry,
+        )
+        self.no_results = Counter(
+            "rag_no_results_total",
+            "Answers with nothing to answer from, so the model was not called.",
+            registry=registry,
+        )
+        self.llm_errors = Counter(
+            "rag_llm_errors_total",
+            "Answers where the model could not start, or sent nothing in time.",
+            registry=registry,
+        )
+        self.llm_interrupted = Counter(
+            "rag_llm_interrupted_total",
+            "Answers where the model stopped, or ran out of time, after it had started.",
+            registry=registry,
+        )
+        self.invalid_citations = Counter(
+            "rag_invalid_citations_total",
+            "Markers in a model answer that named no passage, removed from the text.",
+            registry=registry,
+        )
+        self.cancelled = Counter(
+            "rag_cancelled_total",
+            "Answers cut short because the client left.",
+            registry=registry,
+        )

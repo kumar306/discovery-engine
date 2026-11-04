@@ -1,4 +1,4 @@
-from pydantic import PositiveInt
+from pydantic import PositiveFloat, PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -28,3 +28,12 @@ class RagSettings(BaseSettings):
     title_max_chars: PositiveInt = 300
     brand_max_chars: PositiveInt = 100
     color_max_chars: PositiveInt = 60
+
+    # the time allowed for query to answer, in seconds. it has to be more than query's own limit
+    # for a retriever (2.0) plus its rerank limit, with some margin. a guess until the aws load test
+    query_timeout_s: PositiveFloat = 3.0
+    # how long the model may take to send its first piece. after it the products are already
+    # shown, so the answer ends with llm_unavailable. a guess
+    llm_first_token_timeout_s: PositiveFloat = 5.0
+    # how long the whole answer may take from the moment the model is called. a guess
+    answer_timeout_s: PositiveFloat = 30.0

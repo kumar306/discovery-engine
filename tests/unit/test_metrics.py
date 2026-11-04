@@ -11,6 +11,7 @@ from libs.observability.metrics import (
     IngestMetrics,
     MaintenanceMetrics,
     QueryMetrics,
+    RagMetrics,
     RelayMetrics,
 )
 
@@ -56,6 +57,16 @@ QUERY: dict[str, tuple[str, tuple[str, ...]]] = {
     "query_rerank_wait_seconds": ("histogram", ()),
 }
 
+RAG: dict[str, tuple[str, tuple[str, ...]]] = {
+    "rag_query_errors": ("counter", ()),
+    "rag_degraded": ("counter", ("part",)),
+    "rag_no_results": ("counter", ()),
+    "rag_llm_errors": ("counter", ()),
+    "rag_llm_interrupted": ("counter", ()),
+    "rag_invalid_citations": ("counter", ()),
+    "rag_cancelled": ("counter", ()),
+}
+
 
 def families(registry: CollectorRegistry) -> dict[str, str]:
     return {family.name: family.type for family in registry.collect()}
@@ -69,6 +80,7 @@ def families(registry: CollectorRegistry) -> dict[str, str]:
         (RelayMetrics, RELAY),
         (IngestMetrics, INGEST),
         (QueryMetrics, QUERY),
+        (RagMetrics, RAG),
     ],
 )
 def test_each_process_exposes_exactly_the_agreed_metrics(
