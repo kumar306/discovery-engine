@@ -1,4 +1,4 @@
-from pydantic import PositiveFloat, PositiveInt
+from pydantic import Field, PositiveFloat, PositiveInt
 from pydantic_settings import SettingsConfigDict
 
 from libs.settings import HealthSettings
@@ -52,3 +52,17 @@ class RagSettings(HealthSettings):
     # full house answers 503 at once. a guess until the aws load test
     max_inflight_requests: PositiveInt = 20
     admission_wait_s: PositiveFloat = 0.05
+
+    # query, the search service: its base address and the chunks asked of each retriever. query
+    # fuses the two lists, so up to twice this many go to the cross encoder. the owner's range is
+    # 30 to 50, the top of what query accepts is 100. a guess until the study of the fetch size
+    query_url: str = "http://127.0.0.1:8010"
+    chunks_per_retriever: int = Field(default=30, ge=1, le=100)
+    # the whole http call to query, inside the circuit breaker. it must be shorter than
+    # query_timeout_s above, so the breaker sees its own timeout before the flow cancels the call
+    # from outside (a cancel is no failure for the breaker). the client checks it when it is
+    # built. a guess until the aws load test
+    query_http_timeout_s: PositiveFloat = 2.5
+    # failures in a row that open the breaker on query, and seconds it stays open. guesses
+    query_breaker_failures: PositiveInt = 5
+    query_breaker_open_s: PositiveFloat = 10.0
