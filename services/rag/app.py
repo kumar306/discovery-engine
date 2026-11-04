@@ -11,7 +11,7 @@ import logging
 import re
 import uuid
 from collections.abc import AsyncGenerator, Callable, Mapping
-from contextlib import AsyncExitStack
+from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from typing import Annotated, Any
 
 from fastapi import FastAPI, Request, Response
@@ -33,6 +33,8 @@ from services.rag.query_client import QueryUnavailable
 from services.rag.settings import RagSettings
 
 log = logging.getLogger("rag.request")
+
+type Lifespan = Callable[[FastAPI], AbstractAsyncContextManager[None]]
 
 # only plain safe characters are accepted from the client
 # a header with newlines or control characters could forge extra log lines, that is log injection
@@ -113,6 +115,7 @@ def create_app(
     registry: CollectorRegistry,
     admission: Bulkhead | None = None,
     probes: Mapping[str, Probe] | None = None,
+    lifespan: Lifespan | None = None,
 ) -> FastAPI:
     # settings that leave no room for a question stop the process here, before it serves anything
     max_question_chars = derive_max_question_chars(settings)
@@ -127,7 +130,7 @@ def create_app(
             StringConstraints(strip_whitespace=True, min_length=1, max_length=max_question_chars),
         ]
 
-    app = FastAPI(title="rag service")
+    app = FastAPI(title="rag service", lifespan=lifespan)
     app.add_middleware(
         RequestContext,
         max_body_bytes=settings.max_body_bytes,

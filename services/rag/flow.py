@@ -22,7 +22,7 @@ from services.rag.events import (
     MetaProduct,
     TokenEvent,
 )
-from services.rag.llm import LlmClient, LlmUnavailable
+from services.rag.llm import LlmClient, LlmRefused, LlmUnavailable
 from services.rag.parser import CitationParser, ParsedText
 from services.rag.query_client import QueryClient, QueryUnavailable
 from services.rag.settings import RagSettings
@@ -115,7 +115,10 @@ class AnswerFlow:
                     ended = True
                 except (LlmUnavailable, TimeoutError) as error:
                     # the held back characters are dropped, not sent: a half marker is not text
-                    if received_first_piece:
+                    if isinstance(error, LlmRefused):
+                        # the breaker did not call the model, so it is not a model error
+                        self._metrics.llm_refused.inc()
+                    elif received_first_piece:
                         self._metrics.llm_interrupted.inc()
                     else:
                         self._metrics.llm_errors.inc()

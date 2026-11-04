@@ -66,3 +66,12 @@ class RagSettings(HealthSettings):
     # failures in a row that open the breaker on query, and seconds it stays open. guesses
     query_breaker_failures: PositiveInt = 5
     query_breaker_open_s: PositiveFloat = 10.0
+
+    # the model, inside its circuit breaker. the wait for the first piece, which must be under
+    # llm_first_token_timeout_s above (the model client checks it when it is built, for the same
+    # reason as query_http_timeout_s), and the longest wait between two later pieces. guesses
+    llm_first_piece_s: PositiveFloat = 4.5
+    llm_piece_gap_s: PositiveFloat = 10.0
+    # failures in a row that open the breaker on the model, and seconds it stays open. guesses
+    llm_breaker_failures: PositiveInt = 5
+    llm_breaker_open_s: PositiveFloat = 10.0

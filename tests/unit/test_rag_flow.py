@@ -17,7 +17,7 @@ from services.rag.events import (
     TokenEvent,
 )
 from services.rag.flow import AnswerFlow
-from services.rag.llm import LlmClient, Prompt, StubLlm
+from services.rag.llm import LlmClient, LlmRefused, Prompt, StubLlm
 from services.rag.query_client import QueryClient, QueryUnavailable, StubQuery
 from services.rag.settings import RagSettings
 
@@ -71,6 +71,14 @@ class ScriptedLlm:
                 raise self._then
         finally:
             self.closed = True
+
+
+class RefusingLlm:
+    """A breaker in front of the model that is open: it refuses on the first read."""
+
+    async def stream(self, prompt: Prompt) -> AsyncGenerator[str, None]:
+        raise LlmRefused("the circuit to the model is open")
+        yield ""  # makes this a generator, so the error shows up while reading, like a real stream
 
 
 def build(
@@ -249,6 +257,21 @@ async def test_a_model_that_cannot_start_leaves_the_products_and_ends_with_llm_u
         degraded=(), invalid_citations=0, cited=(), finish="llm_unavailable"
     )
     assert counted(registry, "rag_llm_errors_total") == 1
+    assert counted(registry, "rag_llm_interrupted_total") == 0
+    assert counted(registry, "rag_llm_refused_total") == 0
+
+
+async def test_a_call_the_breaker_refused_is_counted_apart_from_a_model_that_failed() -> None:
+    llm = RefusingLlm()
+    flow, registry = build(StubQuery(chunks=THREE), llm)
+    events = await events_of(flow)
+    # the client sees the same as for a model that is down
+    assert [type(e) for e in events] == [MetaEvent, DoneEvent]
+    assert events[-1] == DoneEvent(
+        degraded=(), invalid_citations=0, cited=(), finish="llm_unavailable"
+    )
+    assert counted(registry, "rag_llm_refused_total") == 1
+    assert counted(registry, "rag_llm_errors_total") == 0
     assert counted(registry, "rag_llm_interrupted_total") == 0
 
 

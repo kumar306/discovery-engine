@@ -28,6 +28,14 @@ class LlmUnavailable(Exception):
     """The model could not start an answer, or stopped in the middle of one."""
 
 
+class LlmRefused(LlmUnavailable):
+    """The model was not asked: a circuit breaker in front of it is open.
+
+    It is a kind of LlmUnavailable, so the client sees the same end of the answer. It is its own
+    type so that the flow counts a refusal apart from a model that really failed.
+    """
+
+
 class LlmClient(Protocol):
     """What the answer flow needs, the real model and the stand in both fit."""
 

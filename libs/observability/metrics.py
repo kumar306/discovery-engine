@@ -283,6 +283,11 @@ class RagMetrics:
             "Answers where the model could not start, or sent nothing in time.",
             registry=registry,
         )
+        self.llm_refused = Counter(
+            "rag_llm_refused_total",
+            "Answers where the circuit breaker refused to call the model.",
+            registry=registry,
+        )
         self.llm_interrupted = Counter(
             "rag_llm_interrupted_total",
             "Answers where the model stopped, or ran out of time, after it had started.",
@@ -308,5 +313,16 @@ class RagMetrics:
         self.overloaded = Counter(
             "rag_overloaded_total",
             "Requests refused with a 503 because every place for an answer was taken.",
+            registry=registry,
+        )
+        # 0 closed, 1 half open, 2 open. read from the breaker at the moment of a scrape
+        self.query_circuit_state = Gauge(
+            "rag_query_circuit_state",
+            "State of the circuit breaker on query: 0 closed, 1 half open, 2 open.",
+            registry=registry,
+        )
+        self.llm_circuit_state = Gauge(
+            "rag_llm_circuit_state",
+            "State of the circuit breaker on the model: 0 closed, 1 half open, 2 open.",
             registry=registry,
         )
