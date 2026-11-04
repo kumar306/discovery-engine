@@ -315,6 +315,13 @@ class RagMetrics:
             "Requests refused with a 503 because every place for an answer was taken.",
             registry=registry,
         )
+        # reason: queue_full (the writer was behind), write_error (the disk said no), shutdown
+        self.audit_write_failures = Counter(
+            "rag_audit_write_failures_total",
+            "Audit records that were lost and never written.",
+            ["reason"],
+            registry=registry,
+        )
         # 0 closed, 1 half open, 2 open. read from the breaker at the moment of a scrape
         self.query_circuit_state = Gauge(
             "rag_query_circuit_state",

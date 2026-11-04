@@ -68,6 +68,7 @@ RAG: dict[str, tuple[str, tuple[str, ...]]] = {
     "rag_cancelled": ("counter", ()),
     "rag_rejected": ("counter", ("reason",)),
     "rag_overloaded": ("counter", ()),
+    "rag_audit_write_failures": ("counter", ("reason",)),
     "rag_query_circuit_state": ("gauge", ()),
     "rag_llm_circuit_state": ("gauge", ()),
 }

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from pydantic import Field, PositiveFloat, PositiveInt
 from pydantic_settings import SettingsConfigDict
 
@@ -75,3 +77,12 @@ class RagSettings(HealthSettings):
     # failures in a row that open the breaker on the model, and seconds it stays open. guesses
     llm_breaker_failures: PositiveInt = 5
     llm_breaker_open_s: PositiveFloat = 10.0
+
+    # the audit record, one json line per request. the folder is under data/, which is never
+    # committed. the queue holds records waiting for the disk, a record is about tens of KB, so
+    # the default is some tens of MB at most. the retention is a guess until a study needs longer
+    audit_dir: Path = Path("data/audit/rag")
+    audit_queue_size: PositiveInt = 1000
+    audit_retention_days: PositiveInt = 14
+    # how long a stop waits for the queue to empty before the rest is given up
+    audit_close_wait_s: PositiveFloat = 5.0
