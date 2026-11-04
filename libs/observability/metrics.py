@@ -298,3 +298,15 @@ class RagMetrics:
             "Answers cut short because the client left.",
             registry=registry,
         )
+        # reason: question_too_long, invalid_request or payload_too_large
+        self.rejected = Counter(
+            "rag_rejected_total",
+            "Requests refused with a 413 or 422 before any work was done.",
+            ["reason"],
+            registry=registry,
+        )
+        self.overloaded = Counter(
+            "rag_overloaded_total",
+            "Requests refused with a 503 because every place for an answer was taken.",
+            registry=registry,
+        )

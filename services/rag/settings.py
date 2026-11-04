@@ -1,11 +1,13 @@
 from pydantic import PositiveFloat, PositiveInt
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import SettingsConfigDict
+
+from libs.settings import HealthSettings
 
 
 # these values are only fallbacks for when an environment variable is not present in the pod
 # every number about the prompt is a starting guess, what the answers look like at each value is
 # measured later by studies, and what they cost in latency only on the aws deployment
-class RagSettings(BaseSettings):
+class RagSettings(HealthSettings):
     model_config = SettingsConfigDict(env_prefix="RAG_", env_file=None)
 
     # how many chunks, at most, go into the prompt. the owner's range is 6 to 8. a guess
@@ -37,3 +39,16 @@ class RagSettings(BaseSettings):
     llm_first_token_timeout_s: PositiveFloat = 5.0
     # how long the whole answer may take from the moment the model is called. a guess
     answer_timeout_s: PositiveFloat = 30.0
+
+    # http, the host is only widened to all interfaces inside a container
+    host: str = "127.0.0.1"
+    port: PositiveInt = 8020
+    # seconds a client is told to wait before retrying after a 503
+    retry_after_s: PositiveInt = 1
+    # the biggest request body accepted, judged by the declared content length before the body is
+    # read. the same limit as query. a guess
+    max_body_bytes: PositiveInt = 16 * 1024
+    # answers being written at once, each holds one place for as long as its stream is open. a
+    # full house answers 503 at once. a guess until the aws load test
+    max_inflight_requests: PositiveInt = 20
+    admission_wait_s: PositiveFloat = 0.05
