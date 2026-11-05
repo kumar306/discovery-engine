@@ -29,6 +29,8 @@ class FakeClock:
 class StallsAfterFirstPiece:
     """A model that sends one piece and then goes silent."""
 
+    model_id = "stalls"
+
     def __init__(self) -> None:
         self.streams_open = 0
 
@@ -47,6 +49,10 @@ class Switch:
 
     def __init__(self, inner: LlmClient) -> None:
         self.inner = inner
+
+    @property
+    def model_id(self) -> str:
+        return self.inner.model_id
 
     def stream(self, prompt: Prompt) -> AsyncGenerator[str, None]:
         return self.inner.stream(prompt)
@@ -222,3 +228,10 @@ def test_the_defaults_leave_the_first_piece_limit_inside_the_flow_limit() -> Non
     settings = RagSettings()
     assert settings.llm_first_piece_s < settings.llm_first_token_timeout_s
     BreakerLlm(StubLlm(), settings)
+
+
+# ---- who answered ----------------------------------------------------------------------------
+
+
+def test_the_breaker_gives_the_name_of_the_model_it_guards() -> None:
+    assert make(StubLlm())[0].model_id == "stub"

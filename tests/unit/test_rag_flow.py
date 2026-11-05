@@ -1,13 +1,21 @@
 import asyncio
+import hashlib
 import os
 from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
 
 import pytest
 from prometheus_client import CollectorRegistry
 from pydantic import ValidationError
 
 from libs.observability.metrics import RagMetrics
-from services.rag.context import FetchedChunk
+from services.rag.audit import AuditDropped, AuditFetchedChunk, AuditRecord, AuditSink
+from services.rag.context import (
+    FIXED_PROMPT_TOKENS,
+    FetchedChunk,
+    build_context,
+    estimate_tokens,
+)
 from services.rag.events import (
     AnswerEvent,
     CitationEvent,
@@ -16,10 +24,11 @@ from services.rag.events import (
     MetaProduct,
     TokenEvent,
 )
-from services.rag.flow import AnswerFlow
-from services.rag.llm import LlmClient, LlmRefused, Prompt, StubLlm
+from services.rag.flow import AUDITED_SETTINGS, AnswerFlow
+from services.rag.llm import LlmClient, LlmRefused, LlmUnavailable, Prompt, StubLlm
 from services.rag.query_client import QueryClient, QueryUnavailable, StubQuery
 from services.rag.settings import RagSettings
+from tests.support.rag_audit import RaisingAudit, RecordingAudit
 
 QUESTION = "light running shoes"
 
@@ -58,6 +67,8 @@ STUB_TEXT = (
 class ScriptedLlm:
     """A model that sends exactly these pieces, then ends or raises."""
 
+    model_id = "scripted"
+
     def __init__(self, pieces: list[str], then: Exception | None = None) -> None:
         self._pieces = pieces
         self._then = then
@@ -76,9 +87,22 @@ class ScriptedLlm:
 class RefusingLlm:
     """A breaker in front of the model that is open: it refuses on the first read."""
 
+    model_id = "refusing"
+
     async def stream(self, prompt: Prompt) -> AsyncGenerator[str, None]:
         raise LlmRefused("the circuit to the model is open")
         yield ""  # makes this a generator, so the error shows up while reading, like a real stream
+
+
+class UnnamedLlm:
+    """A model that answers but cannot tell its own name: the audit record cannot be made."""
+
+    @property
+    def model_id(self) -> str:
+        raise RuntimeError("no name")
+
+    async def stream(self, prompt: Prompt) -> AsyncGenerator[str, None]:
+        yield "answer"
 
 
 def build(
@@ -87,7 +111,9 @@ def build(
     **settings: float,
 ) -> tuple[AnswerFlow, CollectorRegistry]:
     registry = CollectorRegistry()
-    flow = AnswerFlow(query, llm, RagSettings.model_validate(settings), RagMetrics(registry))
+    flow = AnswerFlow(
+        query, llm, RagSettings.model_validate(settings), RagMetrics(registry), RecordingAudit()
+    )
     return flow, registry
 
 
@@ -393,3 +419,352 @@ def test_the_time_limits_come_from_the_environment(monkeypatch: pytest.MonkeyPat
 def test_a_time_limit_must_be_positive(name: str) -> None:
     with pytest.raises(ValidationError):
         RagSettings.model_validate({name: 0})
+
+
+# ---- the audit record ------------------------------------------------------------------------
+
+
+def audited(
+    query: QueryClient,
+    llm: LlmClient,
+    audit: AuditSink | None = None,
+    **settings: float,
+) -> tuple[AnswerFlow, RecordingAudit, CollectorRegistry]:
+    registry = CollectorRegistry()
+    recording = RecordingAudit()
+    flow = AnswerFlow(
+        query,
+        llm,
+        RagSettings.model_validate(settings),
+        RagMetrics(registry),
+        audit or recording,
+    )
+    return flow, recording, registry
+
+
+async def test_a_normal_answer_leaves_one_record_of_the_whole_funnel() -> None:
+    llm = StubLlm()
+    flow, audit, _ = audited(StubQuery(chunks=THREE), llm)
+    before = datetime.now(UTC)
+    await events_of(flow)
+    after = datetime.now(UTC)
+    (record,) = audit.records
+    prompt = llm.prompts_received[0]
+    assert record.request_id == "r-1"
+    assert record.question == QUESTION
+    assert before <= record.at <= after
+    assert record.llm_model_id == "stub"
+    assert [(c.point_id, c.rank) for c in record.fetched] == [("a-0", 1), ("b-0", 2), ("a-1", 3)]
+    assert record.fetched[0].text_sha256 == hashlib.sha256(THREE[0].text.encode()).hexdigest()
+    assert [(k.number, k.point_id, k.rank) for k in record.kept] == [
+        (1, "a-0", 1),
+        (2, "b-0", 2),
+        (3, "a-1", 3),
+    ]
+    assert record.dropped == ()
+    assert record.prompt == prompt.text
+    expected_tokens = build_context(THREE, QUESTION, RagSettings()).tokens_estimated
+    assert record.prompt_tokens_estimated == expected_tokens
+    # the raw answer, with its markers, the way the model wrote it
+    assert record.response == "".join([piece async for piece in StubLlm().stream(prompt)])
+    assert [(c.n, c.at) for c in record.citations] == [(1, 29), (2, 60), (3, 91)]
+    assert record.invalid_citations == 0
+    assert record.outcome == "stop"
+    assert record.degraded == ()
+    assert record.rerank_skipped == ()
+    timings = record.timings
+    assert timings.query_s is not None
+    assert timings.first_piece_s is not None
+    assert 0 <= timings.query_s <= timings.total_s
+    assert 0 <= timings.first_piece_s <= timings.total_s
+    # one line of json that reads back the same: nothing in it is a type json cannot hold
+    assert AuditRecord.model_validate_json(record.model_dump_json()) == record
+
+
+async def test_the_timings_measure_the_wait_of_each_step() -> None:
+    query = StubQuery(chunks=THREE, slow_s=0.05)
+    flow, audit, _ = audited(query, StubLlm(slow_s=0.05, break_after_n=1))
+    await events_of(flow)
+    timings = audit.records[0].timings
+    assert timings.query_s is not None
+    assert timings.first_piece_s is not None
+    # a wait of 0.05 s can end a little early on a coarse clock
+    assert timings.query_s >= 0.04
+    assert timings.first_piece_s >= 0.04
+    assert timings.total_s >= timings.query_s + timings.first_piece_s
+
+
+async def test_a_fetched_chunk_is_kept_by_its_ids_its_ranks_and_the_hash_of_its_text() -> None:
+    scored = FetchedChunk(
+        point_id="p",
+        doc_id="d",
+        chunk_idx=2,
+        text="T | B | c\nthe body of the chunk",
+        title="T",
+        brand=None,
+        color=None,
+        rrf=0.02,
+        dense_rank=4,
+        sparse_rank=None,
+        rerank_score=3.5,
+        rerank_rank=1,
+    )
+    flow, audit, _ = audited(StubQuery(chunks=(scored,)), StubLlm())
+    await events_of(flow)
+    (fetched,) = audit.records[0].fetched
+    assert fetched == AuditFetchedChunk(
+        point_id="p",
+        doc_id="d",
+        chunk_idx=2,
+        text_sha256=hashlib.sha256(scored.text.encode()).hexdigest(),
+        rank=1,
+        rrf=0.02,
+        dense_rank=4,
+        sparse_rank=None,
+        rerank_score=3.5,
+        rerank_rank=1,
+    )
+    assert "the body of the chunk" not in fetched.model_dump_json()
+
+
+async def test_the_parts_query_left_out_and_the_pairs_it_could_not_score_are_copied() -> None:
+    query = StubQuery(chunks=THREE, degraded=("rerank",), rerank_skipped=("a-1",))
+    flow, audit, _ = audited(query, StubLlm())
+    await events_of(flow)
+    assert audit.records[0].degraded == ("rerank",)
+    assert audit.records[0].rerank_skipped == ("a-1",)
+
+
+async def test_a_chunk_left_out_by_the_limit_of_chunks_is_dropped_with_its_rank() -> None:
+    flow, audit, _ = audited(StubQuery(chunks=THREE), StubLlm(), chunks_in_prompt=2)
+    await events_of(flow)
+    record = audit.records[0]
+    assert [k.point_id for k in record.kept] == ["a-0", "b-0"]
+    assert record.dropped == (
+        AuditDropped(point_id="a-1", reason="k_limit", rank=3, estimated_tokens=None),
+    )
+
+
+async def test_a_chunk_left_out_by_the_budget_is_dropped_with_its_rank_and_its_size() -> None:
+    # room for the fixed text, the question and exactly two chunks
+    budget = FIXED_PROMPT_TOKENS + estimate_tokens(QUESTION) + 2 * estimate_tokens(THREE[0].text)
+    flow, audit, _ = audited(StubQuery(chunks=THREE), StubLlm(), token_budget=budget)
+    await events_of(flow)
+    record = audit.records[0]
+    assert [k.number for k in record.kept] == [1, 2]
+    assert record.dropped == (
+        AuditDropped(
+            point_id="a-1",
+            reason="budget",
+            rank=3,
+            estimated_tokens=estimate_tokens(THREE[2].text),
+        ),
+    )
+    assert record.prompt_tokens_estimated == budget
+
+
+async def test_an_answer_with_no_chunks_has_no_prompt_and_no_response() -> None:
+    llm = StubLlm()
+    flow, audit, _ = audited(StubQuery(), llm)
+    await events_of(flow)
+    (record,) = audit.records
+    assert record.outcome == "no_results"
+    assert (record.fetched, record.kept, record.dropped) == ((), (), ())
+    assert record.prompt is None
+    assert record.prompt_tokens_estimated is None
+    assert record.response is None
+    assert record.timings.query_s is not None
+    assert record.timings.first_piece_s is None
+    assert llm.prompts_received == []
+
+
+async def test_chunks_that_are_all_left_out_still_show_what_was_fetched_and_why() -> None:
+    too_long = (chunk("a-0", "a", title="t" * 301),)
+    flow, audit, _ = audited(StubQuery(chunks=too_long), StubLlm())
+    await events_of(flow)
+    (record,) = audit.records
+    assert record.outcome == "no_results"
+    assert [c.point_id for c in record.fetched] == ["a-0"]
+    assert [(d.point_id, d.reason) for d in record.dropped] == [("a-0", "field_too_long")]
+    assert record.response is None
+
+
+async def test_a_model_that_cannot_start_leaves_the_prompt_and_an_empty_response() -> None:
+    flow, audit, _ = audited(StubQuery(chunks=THREE), StubLlm(fail=True))
+    await events_of(flow)
+    (record,) = audit.records
+    assert record.outcome == "llm_unavailable"
+    assert record.prompt is not None
+    assert record.response == ""
+    assert record.citations == ()
+    assert record.timings.first_piece_s is None
+
+
+async def test_a_call_the_breaker_refused_ends_the_record_like_a_model_that_failed() -> None:
+    flow, audit, _ = audited(StubQuery(chunks=THREE), RefusingLlm())
+    await events_of(flow)
+    (record,) = audit.records
+    assert record.outcome == "llm_unavailable"
+    assert record.response == ""
+
+
+async def test_a_model_that_stops_half_way_keeps_its_raw_text_with_the_half_marker() -> None:
+    llm = ScriptedLlm(["Passage one [1", "] and [2"], then=LlmUnavailable("cut"))
+    flow, audit, _ = audited(StubQuery(chunks=THREE), llm)
+    await events_of(flow)
+    (record,) = audit.records
+    assert record.outcome == "llm_unavailable"
+    # the client never sees the half marker, the record keeps what the model wrote
+    assert record.response == "Passage one [1] and [2"
+    assert [(c.n, c.at) for c in record.citations] == [(1, 11)]
+    assert record.timings.first_piece_s is not None
+
+
+async def test_an_invalid_marker_is_in_the_raw_response_and_counted_not_cited() -> None:
+    flow, audit, _ = audited(StubQuery(chunks=THREE), StubLlm(invalid_marker=True))
+    await events_of(flow)
+    (record,) = audit.records
+    assert record.invalid_citations == 1
+    assert record.response is not None
+    assert "[4]" in record.response
+    assert [c.n for c in record.citations] == [1, 2, 3]
+
+
+async def test_query_down_leaves_a_record_with_nothing_fetched() -> None:
+    flow, audit, _ = audited(StubQuery(fail=True), StubLlm())
+    with pytest.raises(QueryUnavailable):
+        await anext(flow.run(QUESTION, "r-1"))
+    (record,) = audit.records
+    assert record.outcome == "query_unavailable"
+    assert (record.fetched, record.kept, record.dropped) == ((), (), ())
+    assert record.prompt is None
+    assert record.timings.query_s is not None
+    assert record.timings.first_piece_s is None
+
+
+async def test_query_too_late_leaves_a_record_that_shows_how_long_it_waited() -> None:
+    flow, audit, _ = audited(StubQuery(slow_s=60), StubLlm(), query_timeout_s=0.05)
+    with pytest.raises(QueryUnavailable):
+        await anext(flow.run(QUESTION, "r-1"))
+    (record,) = audit.records
+    assert record.outcome == "query_unavailable"
+    assert record.timings.query_s is not None
+    assert record.timings.query_s >= 0.04
+
+
+async def test_a_client_that_leaves_after_the_products_leaves_a_record_without_a_prompt() -> None:
+    flow, audit, _ = audited(StubQuery(chunks=THREE), StubLlm())
+    events = flow.run(QUESTION, "r-1")
+    assert isinstance(await anext(events), MetaEvent)
+    await events.aclose()
+    (record,) = audit.records
+    assert record.outcome == "client_left"
+    assert len(record.fetched) == 3
+    assert len(record.kept) == 3
+    assert record.prompt is None
+    assert record.response is None
+
+
+async def test_a_client_that_leaves_while_the_model_is_silent_leaves_the_prompt() -> None:
+    flow, audit, _ = audited(StubQuery(chunks=THREE), StubLlm(slow_s=3600))
+    events = flow.run(QUESTION, "r-1")
+    assert isinstance(await anext(events), MetaEvent)
+    waiting = asyncio.create_task(anext(events))
+    await asyncio.sleep(0)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    (record,) = audit.records
+    assert record.outcome == "client_left"
+    assert record.prompt is not None
+    assert record.response == ""
+
+
+async def test_a_reader_that_stops_reading_leaves_the_part_of_the_answer_it_had_received() -> None:
+    flow, audit, _ = audited(StubQuery(chunks=THREE), StubLlm())
+    events = flow.run(QUESTION, "r-1")
+    assert isinstance(await anext(events), MetaEvent)
+    assert isinstance(await anext(events), TokenEvent)
+    await events.aclose()
+    (record,) = audit.records
+    full = "".join([piece async for piece in StubLlm().stream(Prompt(text="x", chunk_count=3))])
+    assert record.outcome == "client_left"
+    assert record.response is not None
+    assert 0 < len(record.response) < len(full)
+    assert full.startswith(record.response)
+
+
+async def test_a_bug_is_recorded_as_an_internal_error_and_still_goes_up() -> None:
+    llm = ScriptedLlm(["a"], then=RuntimeError("a bug"))
+    flow, audit, _ = audited(StubQuery(chunks=THREE), llm)
+    with pytest.raises(RuntimeError, match="a bug"):
+        await events_of(flow)
+    (record,) = audit.records
+    assert record.outcome == "internal_error"
+    assert record.response == "a"
+
+
+async def test_a_writer_that_raises_does_not_change_the_answer_and_is_counted() -> None:
+    flow, _, registry = audited(StubQuery(chunks=THREE), StubLlm(), audit=RaisingAudit())
+    events = await events_of(flow)
+    assert text_of(events) == STUB_TEXT
+    assert events[-1] == DoneEvent(degraded=(), invalid_citations=0, cited=(1, 2, 3), finish="stop")
+    assert counted(registry, "rag_audit_write_failures_total", reason="build_error") == 1
+
+
+async def test_a_record_that_cannot_be_made_does_not_change_the_answer_and_is_counted() -> None:
+    flow, audit, registry = audited(StubQuery(chunks=THREE), UnnamedLlm())
+    events = await events_of(flow)
+    assert text_of(events) == "answer"
+    assert audit.records == []
+    assert counted(registry, "rag_audit_write_failures_total", reason="build_error") == 1
+
+
+# ---- the settings in the record --------------------------------------------------------------
+
+# every setting is either copied into the record or left out on purpose: a setting added later
+# makes the test below fail until someone decides which, so a key or an address is never copied
+# by accident
+NOT_AUDITED = {
+    "admission_wait_s",
+    "audit_close_wait_s",
+    "audit_dir",
+    "audit_queue_size",
+    "audit_retention_days",
+    "chunk_max_words",
+    "health_host",
+    "health_port",
+    "host",
+    "liveness_max_age_s",
+    "llm_breaker_failures",
+    "llm_breaker_open_s",
+    "max_body_bytes",
+    "max_inflight_requests",
+    "min_chunks_in_prompt",
+    "min_question_chars",
+    "port",
+    "probe_timeout_s",
+    "query_breaker_failures",
+    "query_breaker_open_s",
+    "query_url",
+    "readiness_cache_s",
+    "retry_after_s",
+    "shutdown_grace_s",
+}
+
+
+def test_every_setting_is_copied_into_the_record_or_left_out_on_purpose() -> None:
+    assert set(RagSettings.model_fields) == AUDITED_SETTINGS | NOT_AUDITED
+    assert AUDITED_SETTINGS.isdisjoint(NOT_AUDITED)
+
+
+async def test_the_record_carries_the_settings_that_shape_the_answer_and_no_address() -> None:
+    flow, audit, _ = audited(StubQuery(chunks=THREE), StubLlm(), chunks_in_prompt=4)
+    await events_of(flow)
+    recorded = audit.records[0].settings
+    assert set(recorded) == AUDITED_SETTINGS
+    assert recorded["chunks_in_prompt"] == 4
+    assert recorded["token_budget"] == 1500
+    assert recorded["max_chunks_per_product"] is None
+    assert "query_url" not in recorded
+    assert "audit_dir" not in recorded

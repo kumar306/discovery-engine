@@ -39,6 +39,11 @@ class LlmRefused(LlmUnavailable):
 class LlmClient(Protocol):
     """What the answer flow needs, the real model and the stand in both fit."""
 
+    @property
+    def model_id(self) -> str:
+        """The name of the model that answers, written in the audit record."""
+        ...
+
     def stream(self, prompt: Prompt) -> AsyncGenerator[str, None]:
         """The answer as pieces of text, in order. Joined together they are the whole answer.
 
@@ -58,6 +63,8 @@ class StubLlm:
     "Passage 1 supports the answer [1]. Passage 2 supports the answer [2]. Passage 3 supports
     the answer [3]. That is the whole answer." and it arrives word by word.
     """
+
+    model_id = "stub"
 
     def __init__(
         self,

@@ -18,6 +18,7 @@ from libs.observability.logging import configure_logging
 from libs.observability.metrics import RagMetrics
 from libs.resilience.breaker import CircuitState
 from services.rag.app import create_app
+from services.rag.audit import AuditWriter
 from services.rag.flow import AnswerFlow
 from services.rag.llm import StubLlm
 from services.rag.llm_breaker import BreakerLlm
@@ -53,21 +54,25 @@ def build(
     query = HttpQueryClient(http, settings)
     log.warning("the model is the stand in, answers are canned text")
     llm = BreakerLlm(StubLlm(), settings)
+    audit = AuditWriter(settings, metrics)
     # read at the moment of a scrape
     metrics.query_circuit_state.set_function(lambda: CIRCUIT_STATE_VALUE[query.breaker.state])
     metrics.llm_circuit_state.set_function(lambda: CIRCUIT_STATE_VALUE[llm.breaker.state])
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        await audit.start()
         try:
             yield
         finally:
+            # the writer first: it gives the last records a moment to reach the disk
+            await audit.close()
             await http.aclose()
 
     # readiness asks for the search (query) only, never for the model: with the model down the
     # user still gets the products
     return create_app(
-        AnswerFlow(query, llm, settings, metrics),
+        AnswerFlow(query, llm, settings, metrics, audit),
         settings,
         metrics,
         registry,

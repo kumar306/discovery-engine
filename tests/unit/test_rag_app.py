@@ -18,6 +18,7 @@ from services.rag.flow import AnswerFlow
 from services.rag.llm import LlmClient, Prompt, StubLlm
 from services.rag.query_client import QueryClient, StubQuery
 from services.rag.settings import RagSettings
+from tests.support.rag_audit import RecordingAudit
 
 QUESTION = "light running shoes"
 STUB_TEXT = (
@@ -54,6 +55,8 @@ THREE = (chunk("a-0", "a"), chunk("b-0", "b"), chunk("c-0", "c"))
 class GateLlm:
     """A model that waits until the test lets it speak, so a stream can be held open."""
 
+    model_id = "gate"
+
     def __init__(self) -> None:
         self.started = asyncio.Event()
         self.release = asyncio.Event()
@@ -77,7 +80,11 @@ class Rig:
         self.settings = RagSettings.model_validate(settings)
         self.admission = Bulkhead(self.settings.max_inflight_requests, 0.01)
         flow = AnswerFlow(
-            query or StubQuery(chunks=THREE), llm or StubLlm(), self.settings, self.metrics
+            query or StubQuery(chunks=THREE),
+            llm or StubLlm(),
+            self.settings,
+            self.metrics,
+            RecordingAudit(),
         )
         self.app: FastAPI = create_app(
             flow,

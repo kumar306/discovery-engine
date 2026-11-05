@@ -216,3 +216,7 @@ def test_a_negative_wait_is_refused() -> None:
 def test_break_after_zero_is_refused_because_that_is_fail() -> None:
     with pytest.raises(ValueError, match="at least 1"):
         StubLlm(break_after_n=0)
+
+
+def test_the_stub_gives_its_name_for_the_audit_record() -> None:
+    assert StubLlm().model_id == "stub"

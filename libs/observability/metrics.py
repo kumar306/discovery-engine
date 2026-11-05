@@ -315,7 +315,8 @@ class RagMetrics:
             "Requests refused with a 503 because every place for an answer was taken.",
             registry=registry,
         )
-        # reason: queue_full (the writer was behind), write_error (the disk said no), shutdown
+        # reason: queue_full (the writer was behind), write_error (the disk said no), shutdown,
+        # build_error (the flow could not make the record or hand it over: a bug)
         self.audit_write_failures = Counter(
             "rag_audit_write_failures_total",
             "Audit records that were lost and never written.",

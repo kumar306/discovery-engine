@@ -15,7 +15,7 @@ import asyncio
 import logging
 from datetime import UTC, date, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -27,9 +27,10 @@ from services.rag.settings import RagSettings
 log = logging.getLogger("rag.audit")
 
 # how an answer ended, for the record. the first three are the finish codes of the `done` event,
-# the others are ends that have no `done`: query was down (a 503) and a client that left
+# the others are ends that have no `done`: query was down (a 503), a client that left, and a
+# bug (an error nobody planned, which also goes up to the caller)
 type AuditOutcome = Literal[
-    "stop", "no_results", "llm_unavailable", "query_unavailable", "client_left"
+    "stop", "no_results", "llm_unavailable", "query_unavailable", "client_left", "internal_error"
 ]
 
 
@@ -131,6 +132,12 @@ def delete_old_audit_files(directory: Path, today: date, retention_days: int) ->
             path.unlink()
             deleted += 1
     return deleted
+
+
+class AuditSink(Protocol):
+    """What the answer flow needs from the writer: hand a record over, never wait."""
+
+    def submit(self, record: AuditRecord) -> None: ...
 
 
 class AuditWriter:

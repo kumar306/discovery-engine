@@ -39,6 +39,10 @@ class BreakerLlm:
             clock,
         )
 
+    @property
+    def model_id(self) -> str:
+        return self._inner.model_id
+
     async def stream(self, prompt: Prompt) -> AsyncGenerator[str, None]:
         try:
             # the guard is held for the whole answer: a model that fails in the middle is a

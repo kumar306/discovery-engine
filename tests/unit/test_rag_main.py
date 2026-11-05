@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -10,6 +11,7 @@ import pytest
 
 from libs.resilience.breaker import CircuitBreaker
 from services.rag import main
+from services.rag.audit import AuditRecord
 from services.rag.context import RagConfigError
 from services.rag.llm import StubLlm
 from services.rag.settings import RagSettings
@@ -163,3 +165,44 @@ def test_the_gauge_numbers_follow_the_breaker_states() -> None:
     breaker = CircuitBreaker(1, 10.0, (ValueError,))
     assert main.CIRCUIT_STATE_VALUE[breaker.state] == 0
     assert sorted(main.CIRCUIT_STATE_VALUE.values()) == [0, 1, 2]
+
+
+async def test_each_answer_leaves_a_line_in_the_audit_folder_and_stopping_empties_the_queue(
+    tmp_path: Path,
+) -> None:
+    app = main.build(RagSettings(audit_dir=tmp_path / "audit"), query_transport=FakeQuery())
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url="http://rag") as client,
+    ):
+        response = await client.post("/v1/answer", json={"question": QUESTION})
+    # the line is written after the answer, by the writer that the service started and stopped
+    (file,) = (tmp_path / "audit").glob("*.jsonl")
+    (line,) = file.read_text(encoding="utf-8").splitlines()
+    record = AuditRecord.model_validate_json(line)
+    assert record.request_id == response.headers["x-request-id"]
+    assert record.question == QUESTION
+    assert record.outcome == "stop"
+    assert record.llm_model_id == "stub"
+    assert [chunk.point_id for chunk in record.fetched] == ["p1", "p2", "p3"]
+
+
+async def test_an_answer_that_could_not_start_still_leaves_a_line(tmp_path: Path) -> None:
+    query = FakeQuery()
+
+    async def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route")
+
+    query.chunks_answer = down
+    app = main.build(RagSettings(audit_dir=tmp_path / "audit"), query_transport=query)
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url="http://rag") as client,
+    ):
+        response = await client.post("/v1/answer", json={"question": QUESTION})
+    assert response.status_code == 503
+    (file,) = (tmp_path / "audit").glob("*.jsonl")
+    (line,) = file.read_text(encoding="utf-8").splitlines()
+    assert AuditRecord.model_validate_json(line).outcome == "query_unavailable"
