@@ -302,6 +302,6 @@ def test_the_default_clock_is_a_real_one() -> None:
     breaker = CircuitBreaker(1, 0.05, (Down,))
     fail(breaker)
     assert refused(breaker)
-    time.sleep(0.06)
+    time.sleep(0.25)
     succeed(breaker)
     assert breaker.state is CircuitState.CLOSED
