@@ -2,7 +2,7 @@
 COMPOSE := docker compose -f deploy/compose/docker-compose.yml
 UV := uv run
 
-.PHONY: help setup up down topics init test test-integration test-crash test-spark lint typecheck eval bench chaos deploy data data-validation data-full load-mini load-full oracle build-index distractor-ladder avg-len-preview bakeoff gate baseline quality rag-eval rerank-study
+.PHONY: help setup up down topics init test test-integration test-crash test-spark lint typecheck eval bench chaos deploy data data-validation data-full load-mini load-full oracle build-index distractor-ladder avg-len-preview bakeoff gate baseline quality rag-eval rerank-study llm-probe llm-study
 
 help:            ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-18s %s\n",$$1,$$2}'
@@ -93,6 +93,12 @@ rag-eval:        ## ask the running rag service validation questions, then check
 
 rerank-study:    ## fetch size and reranker study (quality half) on the validation queries, writes benchmarks/results/m3-s-c-fetch-and-rerank, hours, needs the dev stack and four model downloads, the confidence is chosen by the owner: make rerank-study RERANK_CONFIDENCE=0.99
 	$(UV) python -m eval.rerank_study --confidence $(RERANK_CONFIDENCE)
+
+llm-probe:       ## send one tiny prompt to every model of data/llm-study/models.json to see that the keys, ids and request shapes work, costs a fraction of a cent
+	$(UV) python -m eval.llm_study --probe
+
+llm-study:       ## answer model study (S-A) on the frozen prompts of one rag-eval run, spends real money up to the cap, the confidence, the price of a doubling and the cap are the owner's: make llm-study LLM_PREFIX=rageval-20261108-101500- LLM_CONFIDENCE=0.99 LLM_PER_DOUBLING=0.05 LLM_MAX_SPEND=10
+	$(UV) python -m eval.llm_study --request-prefix $(LLM_PREFIX) --confidence $(LLM_CONFIDENCE) --per-doubling $(LLM_PER_DOUBLING) --max-spend $(LLM_MAX_SPEND)
 
 eval:            ## retrieval ladder on the loaded mini set, writes benchmarks/results/g6-ladder-mini
 	$(UV) python -m eval.ladder

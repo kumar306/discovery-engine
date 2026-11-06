@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 # a benchmark id becomes a folder name, so it may not contain a slash or start a path
 _BENCHMARK_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
@@ -223,6 +223,123 @@ def write_rag_result(
             max_spend_dollars=max_spend_dollars,
             metrics=dict(metrics),
             notes=notes,
+        )
+        # unix line endings on every machine, as in write_result
+        (staging / "result.json").write_text(
+            result.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n"
+        )
+        staging.rename(final_directory)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return final_directory
+
+
+class StudyModel(_Strict):
+    # the name the metrics of the study use for this model, as written in the models file
+    label: str
+    role: Literal["answerer", "judge"]
+    provider: Literal["anthropic", "gemini", "openai"]
+    # the id sent to the provider
+    model_id: str
+    # US dollars for a million tokens, as the provider listed them on the price date of the result
+    input_per_million: float
+    output_per_million: float
+    max_output_tokens: int
+    # how much the model thinks before it answers: off, or low where it cannot be turned off
+    thinking: Literal["off", "low"]
+
+
+class LlmStudyResult(_Strict):
+    benchmark_id: str
+    date_utc: str
+    command: str
+    environment: Environment
+    # the day the prices of the models were read from the provider pages
+    price_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    models: list[StudyModel]
+    # the answerer every other answerer was compared with: the cheapest per answer
+    baseline_label: str
+    # label of an answerer -> what the comparison with the baseline decided
+    verdicts: dict[str, Literal["switch", "keep", "undecided"]]
+    # day file name -> sha256 of the bytes the frozen prompts were read from, the files stay private
+    audit_file_sha256: dict[str, str]
+    # sha256 of the settings the prompts were recorded under, the same for every prompt
+    prompt_settings_sha256: str
+    judge_prompt_hash: str
+    prompt_count: int
+    judge_sample_size: int
+    seed: int
+    resamples: int
+    confidence: float
+    # the gain in tier 1 pass rate (0 to 1) that one doubling of the cost per answer must buy
+    per_doubling: float
+    max_spend_dollars: float
+    metrics: dict[str, float]
+    notes: str
+
+
+def write_llm_study_result(
+    results_root: Path,
+    benchmark_id: str,
+    *,
+    command: str,
+    environment_kind: Literal["local", "ci", "aws"],
+    price_date: str,
+    models: Sequence[StudyModel],
+    baseline_label: str,
+    verdicts: Mapping[str, str],
+    judge_prompt_hash: str,
+    audit_file_sha256: Mapping[str, str],
+    prompt_settings_sha256: str,
+    prompt_count: int,
+    judge_sample_size: int,
+    seed: int,
+    resamples: int,
+    confidence: float,
+    per_doubling: float,
+    max_spend_dollars: float,
+    metrics: Mapping[str, float],
+    clock: Callable[[], datetime],
+    notes: str = "",
+) -> Path:
+    """Write the folder of one answer model study and return its path."""
+    if not _BENCHMARK_ID.fullmatch(benchmark_id):
+        raise ValueError(f"benchmark id {benchmark_id!r} is not a plain name")
+
+    now = clock().astimezone(UTC)
+    run_name = f"{now:%Y%m%d-%H%M}"
+    final_directory = results_root / benchmark_id / run_name
+    if final_directory.exists():
+        raise ResultExists(str(final_directory))
+    # nothing is visible under the final name until everything is written
+    staging = final_directory.with_name(run_name + ".partial")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    try:
+        result = LlmStudyResult.model_validate(
+            {
+                "benchmark_id": benchmark_id,
+                "date_utc": now.isoformat(),
+                "command": command,
+                "environment": Environment(kind=environment_kind),
+                "price_date": price_date,
+                "models": list(models),
+                "baseline_label": baseline_label,
+                "verdicts": dict(verdicts),
+                "audit_file_sha256": dict(audit_file_sha256),
+                "prompt_settings_sha256": prompt_settings_sha256,
+                "judge_prompt_hash": judge_prompt_hash,
+                "prompt_count": prompt_count,
+                "judge_sample_size": judge_sample_size,
+                "seed": seed,
+                "resamples": resamples,
+                "confidence": confidence,
+                "per_doubling": per_doubling,
+                "max_spend_dollars": max_spend_dollars,
+                "metrics": dict(metrics),
+                "notes": notes,
+            }
         )
         # unix line endings on every machine, as in write_result
         (staging / "result.json").write_text(

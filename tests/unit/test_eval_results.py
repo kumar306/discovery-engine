@@ -9,7 +9,16 @@ from typing import Any
 
 import pytest
 
-from eval.results import RagRunResult, ResultExists, RunResult, write_rag_result, write_result
+from eval.results import (
+    LlmStudyResult,
+    RagRunResult,
+    ResultExists,
+    RunResult,
+    StudyModel,
+    write_llm_study_result,
+    write_rag_result,
+    write_result,
+)
 from tests.unit.test_eval_loader import dataset, products
 
 NOW = datetime(2026, 10, 19, 9, 30, 15, tzinfo=UTC)
@@ -323,3 +332,146 @@ def test_a_rag_benchmark_id_that_could_leave_the_results_folder_is_refused(
 def test_a_rag_result_uses_unix_line_endings(tmp_path: Path) -> None:
     directory = write_rag(tmp_path)
     assert b"\r" not in (directory / "result.json").read_bytes()
+
+
+# ---- the writer of the answer model study ---------------------------------------------------
+
+STUDY_FIELDS = {
+    "benchmark_id",
+    "date_utc",
+    "command",
+    "environment",
+    "price_date",
+    "models",
+    "baseline_label",
+    "verdicts",
+    "audit_file_sha256",
+    "prompt_settings_sha256",
+    "judge_prompt_hash",
+    "prompt_count",
+    "judge_sample_size",
+    "seed",
+    "resamples",
+    "confidence",
+    "per_doubling",
+    "max_spend_dollars",
+    "metrics",
+    "notes",
+}
+
+
+def a_study_model(label: str, role: str = "answerer", provider: str = "anthropic") -> StudyModel:
+    return StudyModel(
+        label=label,
+        role=role,  # type: ignore[arg-type]
+        provider=provider,  # type: ignore[arg-type]
+        model_id=f"{label}-model",
+        input_per_million=0.1,
+        output_per_million=0.5,
+        max_output_tokens=400,
+        thinking="off",
+    )
+
+
+def write_study(tmp_path: Path, root: str = "results", **overrides: Any) -> Path:
+    arguments: dict[str, Any] = {
+        "command": "make llm-study",
+        "environment_kind": "local",
+        "price_date": "2026-11-06",
+        "models": [a_study_model("cheap"), a_study_model("judge", "judge", "openai")],
+        "baseline_label": "cheap",
+        "verdicts": {"strong": "undecided"},
+        "judge_prompt_hash": "ab" * 32,
+        "audit_file_sha256": {"2026-11-08.jsonl": "cd" * 32},
+        "prompt_settings_sha256": "ef" * 32,
+        "prompt_count": 200,
+        "judge_sample_size": 60,
+        "seed": 7,
+        "resamples": 10000,
+        "confidence": 0.99,
+        "per_doubling": 0.02,
+        "max_spend_dollars": 10.0,
+        "metrics": {"pairs": 190.0, "strong_gain_mean": 0.03},
+        "clock": lambda: NOW,
+    }
+    arguments.update(overrides)
+    return write_llm_study_result(tmp_path / root, "m3-s-a-llm-choice", **arguments)
+
+
+def test_a_study_result_is_one_file_with_its_own_fields_and_real_mappings(tmp_path: Path) -> None:
+    directory = write_study(tmp_path)
+    assert directory == tmp_path / "results" / "m3-s-a-llm-choice" / "20261019-0930"
+    assert sorted(path.name for path in directory.iterdir()) == ["result.json"]
+    loaded = result_of(directory)
+    assert set(loaded) == STUDY_FIELDS
+    LlmStudyResult.model_validate_json((directory / "result.json").read_text(encoding="utf-8"))
+    assert loaded["audit_file_sha256"] == {"2026-11-08.jsonl": "cd" * 32}
+    assert loaded["verdicts"] == {"strong": "undecided"}
+    assert [model["label"] for model in loaded["models"]] == ["cheap", "judge"]
+    assert loaded["models"][1]["role"] == "judge"
+    assert (loaded["confidence"], loaded["per_doubling"], loaded["max_spend_dollars"]) == (
+        0.99,
+        0.02,
+        10.0,
+    )
+    assert loaded["environment"] == {"kind": "local"}
+
+
+def test_the_same_inputs_give_the_same_study_bytes(tmp_path: Path) -> None:
+    first = write_study(tmp_path, "one")
+    second = write_study(tmp_path, "two")
+    assert (first / "result.json").read_bytes() == (second / "result.json").read_bytes()
+
+
+def test_an_existing_study_result_is_never_overwritten(tmp_path: Path) -> None:
+    directory = write_study(tmp_path)
+    before = (directory / "result.json").read_bytes()
+    with pytest.raises(ResultExists):
+        write_study(tmp_path, metrics={"pairs": 1.0})
+    assert (directory / "result.json").read_bytes() == before
+
+
+def test_a_failed_study_write_leaves_no_folder_behind(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        write_study(tmp_path, metrics={"pairs": math.nan})
+    assert list((tmp_path / "results" / "m3-s-a-llm-choice").iterdir()) == []
+
+
+def test_a_study_verdict_or_price_date_of_the_wrong_kind_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="verdicts"):
+        write_study(tmp_path, verdicts={"strong": "maybe"})
+    with pytest.raises(ValueError, match="price_date"):
+        write_study(tmp_path, price_date="last week")
+    assert list((tmp_path / "results" / "m3-s-a-llm-choice").iterdir()) == []
+
+
+def test_a_study_benchmark_id_that_could_leave_the_results_folder_is_refused(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="plain name"):
+        write_llm_study_result(
+            tmp_path / "results",
+            "../x",
+            command="c",
+            environment_kind="local",
+            price_date="2026-11-06",
+            models=[],
+            baseline_label="cheap",
+            verdicts={},
+            judge_prompt_hash="ab" * 32,
+            audit_file_sha256={},
+            prompt_settings_sha256="ef" * 32,
+            prompt_count=1,
+            judge_sample_size=1,
+            seed=1,
+            resamples=1,
+            confidence=0.95,
+            per_doubling=0.05,
+            max_spend_dollars=1.0,
+            metrics={},
+            clock=lambda: NOW,
+        )
+
+
+def test_a_study_result_uses_unix_line_endings(tmp_path: Path) -> None:
+    assert b"\r" not in (write_study(tmp_path) / "result.json").read_bytes()
