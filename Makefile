@@ -2,7 +2,7 @@
 COMPOSE := docker compose -f deploy/compose/docker-compose.yml
 UV := uv run
 
-.PHONY: help setup up down topics init test test-integration test-crash test-spark lint typecheck eval bench chaos deploy data data-validation data-full load-mini load-full oracle build-index distractor-ladder avg-len-preview bakeoff gate baseline quality rag-eval
+.PHONY: help setup up down topics init test test-integration test-crash test-spark lint typecheck eval bench chaos deploy data data-validation data-full load-mini load-full oracle build-index distractor-ladder avg-len-preview bakeoff gate baseline quality rag-eval rerank-study
 
 help:            ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-18s %s\n",$$1,$$2}'
@@ -90,6 +90,9 @@ RAG_EVAL_JUDGE ?= none
 
 rag-eval:        ## ask the running rag service validation questions, then check its recorded answers (tier 1 on all, a judge on a sample), writes benchmarks/results/rag-eval, needs the rag service on port 8020, size: make rag-eval RAG_EVAL_QUESTIONS=200 RAG_EVAL_JUDGE=none
 	$(UV) python -m eval.rag_eval --questions $(RAG_EVAL_QUESTIONS) --judge $(RAG_EVAL_JUDGE)
+
+rerank-study:    ## fetch size and reranker study (quality half) on the validation queries, writes benchmarks/results/m3-s-c-fetch-and-rerank, hours, needs the dev stack and four model downloads, the confidence is chosen by the owner: make rerank-study RERANK_CONFIDENCE=0.99
+	$(UV) python -m eval.rerank_study --confidence $(RERANK_CONFIDENCE)
 
 eval:            ## retrieval ladder on the loaded mini set, writes benchmarks/results/g6-ladder-mini
 	$(UV) python -m eval.ladder
