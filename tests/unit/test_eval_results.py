@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from eval.results import ResultExists, RunResult, write_result
+from eval.results import RagRunResult, ResultExists, RunResult, write_rag_result, write_result
 from tests.unit.test_eval_loader import dataset, products
 
 NOW = datetime(2026, 10, 19, 9, 30, 15, tzinfo=UTC)
@@ -165,4 +165,161 @@ def test_result_json_uses_unix_line_endings_so_a_checksum_survives_a_commit_on_w
     # git turns windows line endings into unix ones when a file is committed, a hash taken
     # before that would no longer match the committed file
     directory = write(tmp_path)
+    assert b"\r" not in (directory / "result.json").read_bytes()
+
+
+# ---- the writer of the rag evaluation -------------------------------------------------------
+
+RAG_METRICS = {"claims": 12.0, "pass_rate": 0.75}
+RAG_FIELDS = {
+    "benchmark_id",
+    "date_utc",
+    "command",
+    "environment",
+    "mode",
+    "dataset_manifest_sha256",
+    "llm_model_ids",
+    "judge_model_id",
+    "judge_prompt_hash",
+    "audit_file_sha256",
+    "seed",
+    "question_count",
+    "judge_sample_size",
+    "resamples",
+    "confidence",
+    "max_spend_dollars",
+    "metrics",
+    "notes",
+}
+
+
+def write_rag(tmp_path: Path, root: str = "results", **overrides: Any) -> Path:
+    data = tmp_path / "data"
+    if not (data / "manifest.json").exists():
+        data.mkdir(exist_ok=True)
+        dataset(data, products(3))
+    arguments: dict[str, Any] = {
+        "command": "make rag-eval",
+        "environment_kind": "local",
+        "dataset_directory": data,
+        "mode": "ask",
+        "llm_model_ids": ["stub"],
+        "judge_model_id": "judge-1",
+        "judge_prompt_hash": "ab" * 32,
+        "audit_file_sha256": {"2026-11-05.jsonl": "cd" * 32},
+        "seed": 1,
+        "question_count": 200,
+        "judge_sample_size": 50,
+        "resamples": 1000,
+        "confidence": 0.95,
+        "max_spend_dollars": 2.5,
+        "metrics": RAG_METRICS,
+        "clock": lambda: NOW,
+    }
+    arguments.update(overrides)
+    return write_rag_result(tmp_path / root, "rag-eval", **arguments)
+
+
+def test_a_rag_result_is_one_file_in_a_folder_named_by_minute(tmp_path: Path) -> None:
+    directory = write_rag(tmp_path)
+    assert directory == tmp_path / "results" / "rag-eval" / "20261019-0930"
+    assert sorted(path.name for path in directory.iterdir()) == ["result.json"]
+
+
+def test_a_rag_result_has_its_own_fields_and_the_hashes_are_a_real_mapping(
+    tmp_path: Path,
+) -> None:
+    directory = write_rag(tmp_path)
+    loaded = result_of(directory)
+    assert set(loaded) == RAG_FIELDS
+    RagRunResult.model_validate_json((directory / "result.json").read_text(encoding="utf-8"))
+    assert loaded["audit_file_sha256"] == {"2026-11-05.jsonl": "cd" * 32}
+    assert loaded["llm_model_ids"] == ["stub"]
+    assert (loaded["judge_model_id"], loaded["judge_prompt_hash"]) == ("judge-1", "ab" * 32)
+    assert (loaded["seed"], loaded["judge_sample_size"], loaded["resamples"]) == (1, 50, 1000)
+    assert (loaded["confidence"], loaded["max_spend_dollars"]) == (0.95, 2.5)
+    assert loaded["environment"] == {"kind": "local"}
+    assert loaded["date_utc"] == "2026-10-19T09:30:15+00:00"
+
+
+def test_a_rag_result_records_the_hash_of_the_manifest_it_was_run_on(tmp_path: Path) -> None:
+    directory = write_rag(tmp_path)
+    manifest_bytes = (tmp_path / "data" / "manifest.json").read_bytes()
+    recorded = result_of(directory)["dataset_manifest_sha256"]
+    assert recorded == hashlib.sha256(manifest_bytes).hexdigest()
+
+
+def test_the_same_inputs_give_the_same_rag_bytes(tmp_path: Path) -> None:
+    first = write_rag(tmp_path, "one")
+    second = write_rag(tmp_path, "two")
+    assert (first / "result.json").read_bytes() == (second / "result.json").read_bytes()
+
+
+def test_a_run_without_a_judge_has_no_judge_fields(tmp_path: Path) -> None:
+    directory = write_rag(
+        tmp_path,
+        judge_model_id=None,
+        judge_prompt_hash=None,
+        judge_sample_size=None,
+        max_spend_dollars=None,
+        question_count=None,
+        mode="replay",
+    )
+    loaded = result_of(directory)
+    assert loaded["judge_model_id"] is None
+    assert loaded["judge_sample_size"] is None
+    assert loaded["max_spend_dollars"] is None
+    assert (loaded["mode"], loaded["question_count"]) == ("replay", None)
+
+
+def test_an_existing_rag_result_is_never_overwritten(tmp_path: Path) -> None:
+    directory = write_rag(tmp_path)
+    before = (directory / "result.json").read_bytes()
+    with pytest.raises(ResultExists):
+        write_rag(tmp_path, metrics={"claims": 1.0})
+    assert (directory / "result.json").read_bytes() == before
+
+
+def test_a_failed_rag_write_leaves_no_folder_behind(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        write_rag(tmp_path, metrics={"pass_rate": math.nan})
+    assert list((tmp_path / "results" / "rag-eval").iterdir()) == []
+
+
+def test_a_rag_mode_or_setting_of_the_wrong_kind_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="mode"):
+        write_rag(tmp_path, mode="stream")
+    with pytest.raises(ValueError, match="seed"):
+        write_rag(tmp_path, seed="1")
+    assert list((tmp_path / "results" / "rag-eval").iterdir()) == []
+
+
+def test_a_rag_benchmark_id_that_could_leave_the_results_folder_is_refused(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="plain name"):
+        write_rag_result(
+            tmp_path / "results",
+            "../x",
+            command="c",
+            environment_kind="local",
+            dataset_directory=tmp_path,
+            mode="ask",
+            llm_model_ids=[],
+            judge_model_id=None,
+            judge_prompt_hash=None,
+            audit_file_sha256={},
+            seed=1,
+            question_count=None,
+            judge_sample_size=None,
+            resamples=1,
+            confidence=0.95,
+            max_spend_dollars=None,
+            metrics={},
+            clock=lambda: NOW,
+        )
+
+
+def test_a_rag_result_uses_unix_line_endings(tmp_path: Path) -> None:
+    directory = write_rag(tmp_path)
     assert b"\r" not in (directory / "result.json").read_bytes()

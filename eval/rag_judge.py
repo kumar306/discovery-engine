@@ -25,6 +25,7 @@ port, a stand in and everything around them exist here.
 #       judge.judge(claim, passage)            the one place money is spent
 #       cache.put(...)                         so the next run does not pay again
 #   summarize_judgements(run, resamples, seed) counts, the supported rate and its interval
+#     cluster_rate_interval                    from eval/metrics.py, draws whole answers
 #
 # why it is built this way
 #   the judge is a port with one method, so the stand in and a real provider are the same to the
@@ -36,8 +37,6 @@ port, a stand in and everything around them exist here.
 #   files later does not change which of the old ones were picked.
 
 import hashlib
-import math
-import random
 import re
 import sqlite3
 from collections.abc import Sequence
@@ -49,6 +48,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from eval.metrics import cluster_rate_interval
 from eval.rag_claims import RecordNotUsable, claims_of_response, passages_of_prompt
 from services.rag.audit import AuditRecord
 
@@ -411,24 +411,18 @@ def judge_answers(
 
 
 # what it does: counts the verdicts of a run and gives the supported rate with an interval.
-# steps: count the three verdicts, rate = supported / (supported + not_supported), then the
-# interval: draw as many answers as there are, with replacement, `resamples` times, compute the
-# pooled rate of each draw, sort them, and take the percentiles that leave (1 - confidence) / 2
-# at each end. a draw with no decided claim is left out.
+# steps: count the three verdicts, rate = supported / (supported + not_supported), group the
+# decided claims by answer as (supported, decided) and hand those groups to cluster_rate_interval
+# in eval/metrics.py, which draws whole answers with replacement and returns the percentiles.
 # example: answers with (supported, not supported) of (5, 0), (0, 5), (5, 0), (0, 5) have a rate
 # of 0.5 and a wide interval, because the claims of one answer move together.
 # why whole answers are drawn and not single claims: the claims of one answer share a prompt and
 # a model run, so they are not independent, and drawing them one by one would give an interval
-# narrower than the truth. the draws come from a seeded generator, the same run gives the same
-# interval. unjudged claims are counted apart and stay out of the rate, so a run that stopped
-# early shows how much of the sample it covered.
+# narrower than the truth. unjudged claims are counted apart and stay out of the rate, so a run
+# that stopped early shows how much of the sample it covered.
 def summarize_judgements(
     run: JudgeRun, *, resamples: int, seed: int, confidence: float = 0.95
 ) -> JudgeSummary:
-    if resamples < 1:
-        raise ValueError("at least one resample is needed")
-    if not 0.0 < confidence < 1.0:
-        raise ValueError(f"the confidence must be between 0 and 1, not {confidence}")
     verdicts = [claim.verdict for claim in run.claims]
     supported = verdicts.count("supported")
     not_supported = verdicts.count("not_supported")
@@ -439,29 +433,18 @@ def summarize_judgements(
             counts = per_answer.setdefault(claim.request_id, [0, 0])
             counts[0] += claim.verdict == "supported"
             counts[1] += 1
-    low: float | None = None
-    high: float | None = None
-    if per_answer:
-        generator = random.Random(seed)  # noqa: S311 - a repeatable sample, not a secret
-        answers = list(per_answer.values())
-        rates = []
-        for _ in range(resamples):
-            drawn = generator.choices(answers, k=len(answers))
-            drawn_decided = sum(counts[1] for counts in drawn)
-            if drawn_decided:
-                rates.append(sum(counts[0] for counts in drawn) / drawn_decided)
-        rates.sort()
-        # the share cut off at each end and the place of the cut, rounded to 9 digits so that
-        # 0.025 * 1000 is 25 and not 25.000000000000004
-        tail = (1.0 - confidence) / 2.0
-        low = rates[int(round(tail * len(rates), 9))]
-        high = rates[math.ceil(round((1.0 - tail) * len(rates), 9)) - 1]
+    interval = cluster_rate_interval(
+        [(counts[0], counts[1]) for counts in per_answer.values()],
+        resamples=resamples,
+        seed=seed,
+        confidence=confidence,
+    )
     return JudgeSummary(
         claims=len(verdicts),
         supported=supported,
         not_supported=not_supported,
         unjudged=verdicts.count("unjudged"),
         supported_rate=supported / decided if decided else None,
-        low=low,
-        high=high,
+        low=interval.low if interval else None,
+        high=interval.high if interval else None,
     )

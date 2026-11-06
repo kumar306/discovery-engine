@@ -5,7 +5,13 @@ import statistics
 
 import pytest
 
-from eval.metrics import PairedGain, paired_bootstrap, queries_needed
+from eval.metrics import (
+    PairedGain,
+    RateInterval,
+    cluster_rate_interval,
+    paired_bootstrap,
+    queries_needed,
+)
 
 
 def test_two_identical_systems_have_no_gain_and_no_noise() -> None:
@@ -194,3 +200,56 @@ def test_the_ends_of_a_98_3_percent_interval_are_the_9th_and_992nd_of_a_thousand
     gain = paired_bootstrap(first, second, resamples=1000, seed=5, confidence=0.983)
     assert gain.low == means[8]
     assert gain.high == means[991]
+
+
+# ---- a rate over clusters: the claims of one answer move together --------------------------------
+
+
+def test_clusters_that_all_score_the_same_have_a_flat_interval() -> None:
+    interval = cluster_rate_interval([(2, 2), (3, 3)], resamples=100, seed=1)
+    assert interval == RateInterval(rate=1.0, low=1.0, high=1.0)
+
+
+def test_the_rate_is_the_hits_over_the_totals_of_all_clusters_not_the_mean_of_their_rates() -> None:
+    interval = cluster_rate_interval([(1, 1), (1, 4)], resamples=100, seed=1)
+    assert interval is not None
+    assert interval.rate == pytest.approx(2 / 5)
+
+
+def test_one_cluster_has_nothing_to_vary_so_the_interval_is_flat() -> None:
+    interval = cluster_rate_interval([(1, 4)], resamples=100, seed=1)
+    assert interval == RateInterval(rate=0.25, low=0.25, high=0.25)
+
+
+def test_clusters_that_differ_a_lot_give_a_wide_interval_inside_zero_and_one() -> None:
+    interval = cluster_rate_interval([(5, 5), (0, 5), (5, 5), (0, 5)], resamples=500, seed=1)
+    assert interval is not None
+    assert 0.0 <= interval.low <= interval.rate <= interval.high <= 1.0
+    assert interval.high - interval.low > 0.3
+
+
+def test_the_same_seed_gives_the_same_interval() -> None:
+    clusters = [(3, 4), (2, 2), (1, 3), (0, 3), (4, 4)]
+    assert cluster_rate_interval(clusters, resamples=300, seed=5) == cluster_rate_interval(
+        clusters, resamples=300, seed=5
+    )
+
+
+def test_a_cluster_with_nothing_counted_is_left_out() -> None:
+    with_empty = cluster_rate_interval([(1, 2), (0, 0)], resamples=100, seed=1)
+    without = cluster_rate_interval([(1, 2)], resamples=100, seed=1)
+    assert with_empty == without
+
+
+def test_no_cluster_with_anything_counted_gives_no_interval() -> None:
+    assert cluster_rate_interval([], resamples=100, seed=1) is None
+    assert cluster_rate_interval([(0, 0)], resamples=100, seed=1) is None
+
+
+def test_the_cluster_interval_refuses_no_resamples_and_a_confidence_outside_zero_and_one() -> None:
+    with pytest.raises(ValueError, match="resample"):
+        cluster_rate_interval([(1, 1)], resamples=0, seed=1)
+    with pytest.raises(ValueError, match="confidence"):
+        cluster_rate_interval([(1, 1)], resamples=10, seed=1, confidence=1.0)
+    with pytest.raises(ValueError, match="more hits"):
+        cluster_rate_interval([(3, 2)], resamples=10, seed=1)

@@ -139,3 +139,97 @@ def write_result(
         shutil.rmtree(staging, ignore_errors=True)
         raise
     return final_directory
+
+
+class RagRunResult(_Strict):
+    benchmark_id: str
+    date_utc: str
+    command: str
+    environment: Environment
+    mode: Literal["ask", "replay"]
+    dataset_manifest_sha256: str
+    # every model id that wrote an answer in the records that were checked
+    llm_model_ids: list[str]
+    # None when no judge ran
+    judge_model_id: str | None
+    judge_prompt_hash: str | None
+    # day file name -> sha256 of the bytes that were read, the files themselves stay private
+    audit_file_sha256: dict[str, str]
+    seed: int
+    # None for a replay: nothing was asked
+    question_count: int | None
+    # None when no judge ran: a sample size or a cap with no judge under it would mislead
+    judge_sample_size: int | None
+    resamples: int
+    confidence: float
+    max_spend_dollars: float | None
+    metrics: dict[str, float]
+    notes: str
+
+
+def write_rag_result(
+    results_root: Path,
+    benchmark_id: str,
+    *,
+    command: str,
+    environment_kind: Literal["local", "ci", "aws"],
+    dataset_directory: Path,
+    mode: Literal["ask", "replay"],
+    llm_model_ids: Sequence[str],
+    judge_model_id: str | None,
+    judge_prompt_hash: str | None,
+    audit_file_sha256: Mapping[str, str],
+    seed: int,
+    question_count: int | None,
+    judge_sample_size: int | None,
+    resamples: int,
+    confidence: float,
+    max_spend_dollars: float | None,
+    metrics: Mapping[str, float],
+    clock: Callable[[], datetime],
+    notes: str = "",
+) -> Path:
+    """Write the folder of one rag evaluation run and return its path."""
+    if not _BENCHMARK_ID.fullmatch(benchmark_id):
+        raise ValueError(f"benchmark id {benchmark_id!r} is not a plain name")
+    manifest_sha256 = hashlib.sha256((dataset_directory / "manifest.json").read_bytes()).hexdigest()
+
+    now = clock().astimezone(UTC)
+    run_name = f"{now:%Y%m%d-%H%M}"
+    final_directory = results_root / benchmark_id / run_name
+    if final_directory.exists():
+        raise ResultExists(str(final_directory))
+    # nothing is visible under the final name until everything is written
+    staging = final_directory.with_name(run_name + ".partial")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    try:
+        result = RagRunResult(
+            benchmark_id=benchmark_id,
+            date_utc=now.isoformat(),
+            command=command,
+            environment=Environment(kind=environment_kind),
+            mode=mode,
+            dataset_manifest_sha256=manifest_sha256,
+            llm_model_ids=list(llm_model_ids),
+            judge_model_id=judge_model_id,
+            judge_prompt_hash=judge_prompt_hash,
+            audit_file_sha256=dict(audit_file_sha256),
+            seed=seed,
+            question_count=question_count,
+            judge_sample_size=judge_sample_size,
+            resamples=resamples,
+            confidence=confidence,
+            max_spend_dollars=max_spend_dollars,
+            metrics=dict(metrics),
+            notes=notes,
+        )
+        # unix line endings on every machine, as in write_result
+        (staging / "result.json").write_text(
+            result.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n"
+        )
+        staging.rename(final_directory)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return final_directory

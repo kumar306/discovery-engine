@@ -340,3 +340,57 @@ def queries_needed(gains: Sequence[float], target_gain: float, *, power: float =
     normal = statistics.NormalDist()
     z = normal.inv_cdf(0.975) + normal.inv_cdf(power)
     return math.ceil((z * statistics.stdev(gains) / target_gain) ** 2)
+
+
+@dataclass(frozen=True)
+class RateInterval:
+    """A rate over many clusters and the interval that holds the true rate."""
+
+    # all hits over all totals, pooled over the clusters
+    rate: float
+    low: float
+    high: float
+
+
+def cluster_rate_interval(
+    clusters: Sequence[tuple[int, int]],
+    *,
+    resamples: int,
+    seed: int,
+    confidence: float = 0.95,
+) -> RateInterval | None:
+    # clusters[i] = (hits, total) of cluster i, for example the claims of answer i that the judge
+    # supported and the claims it decided on. a cluster is the unit that is drawn, never the
+    # single hit: the claims of one answer share a prompt and a model run, so they move together,
+    # and drawing them one by one would make the interval narrower than the truth
+    # we draw as many clusters as we have, WITH replacement (a cluster may come twice, another not
+    # at all), pool the draw (all its hits over all its totals) and repeat `resamples` times. the
+    # sorted pooled rates are the picture of how much the rate would move with other clusters, and
+    # the middle `confidence` of them (cut (1 - confidence) / 2 off each end) is the interval
+    # example: clusters (5, 5) and (0, 5): a draw of two is both good (1.0), both bad (0.0) or one
+    # of each (0.5), so the interval is 0.0 to 1.0: with two answers we know nothing
+    # a cluster with a total of 0 has nothing to say and is left out, no cluster left gives None
+    # the draws come from a seeded generator, the same input always gives the same interval
+    if resamples < 1:
+        raise ValueError("at least one resample is needed")
+    if not 0.0 < confidence < 1.0:
+        raise ValueError(f"the confidence must be between 0 and 1, not {confidence}")
+    if any(hits > total or hits < 0 for hits, total in clusters):
+        raise ValueError("a cluster cannot have more hits than its total, or fewer than none")
+    counted = [cluster for cluster in clusters if cluster[1] > 0]
+    if not counted:
+        return None
+    generator = random.Random(seed)  # noqa: S311 - a repeatable sample, not a secret
+    rates = []
+    for _ in range(resamples):
+        drawn = generator.choices(counted, k=len(counted))
+        rates.append(sum(hits for hits, _ in drawn) / sum(total for _, total in drawn))
+    rates.sort()
+    # the share cut off at each end, 0.025 for 95 percent, and the place of the cut in the sorted
+    # rates; rounding to 9 digits keeps 0.025 * 1000 at 25 and not 25.000000000000004
+    tail = (1.0 - confidence) / 2.0
+    return RateInterval(
+        rate=sum(hits for hits, _ in counted) / sum(total for _, total in counted),
+        low=rates[int(round(tail * resamples, 9))],
+        high=rates[math.ceil(round((1.0 - tail) * resamples, 9)) - 1],
+    )

@@ -2,7 +2,7 @@
 COMPOSE := docker compose -f deploy/compose/docker-compose.yml
 UV := uv run
 
-.PHONY: help setup up down topics init test test-integration test-crash test-spark lint typecheck eval bench chaos deploy data data-validation data-full load-mini load-full oracle build-index distractor-ladder avg-len-preview bakeoff gate baseline quality
+.PHONY: help setup up down topics init test test-integration test-crash test-spark lint typecheck eval bench chaos deploy data data-validation data-full load-mini load-full oracle build-index distractor-ladder avg-len-preview bakeoff gate baseline quality rag-eval
 
 help:            ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-18s %s\n",$$1,$$2}'
@@ -84,6 +84,12 @@ quality:         ## CI in one command: build or reuse the index of the mini set,
 
 baseline:        ## write a PROPOSED baseline from the newest ladder result, read it and commit it on purpose
 	$(UV) python -m eval.gate propose
+
+RAG_EVAL_QUESTIONS ?= 200
+RAG_EVAL_JUDGE ?= none
+
+rag-eval:        ## ask the running rag service validation questions, then check its recorded answers (tier 1 on all, a judge on a sample), writes benchmarks/results/rag-eval, needs the rag service on port 8020, size: make rag-eval RAG_EVAL_QUESTIONS=200 RAG_EVAL_JUDGE=none
+	$(UV) python -m eval.rag_eval --questions $(RAG_EVAL_QUESTIONS) --judge $(RAG_EVAL_JUDGE)
 
 eval:            ## retrieval ladder on the loaded mini set, writes benchmarks/results/g6-ladder-mini
 	$(UV) python -m eval.ladder
