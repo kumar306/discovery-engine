@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, PositiveFloat, PositiveInt
 from pydantic_settings import SettingsConfigDict
@@ -77,6 +78,16 @@ class RagSettings(HealthSettings):
     # failures in a row that open the breaker on the model, and seconds it stays open. guesses
     llm_breaker_failures: PositiveInt = 5
     llm_breaker_open_s: PositiveFloat = 10.0
+    # which model answers: the canned stand in (no key, no bill, what every test uses) or Claude
+    # over the network. the key is never a setting, it is read from ANTHROPIC_API_KEY in main
+    llm_provider: Literal["stub", "anthropic"] = "stub"
+    # the model sent to the provider. chosen by the answer study (S-A) on frozen prompts
+    llm_model_id: str = "claude-haiku-5-5"
+    # the most tokens one answer may have. the study ran with the same value and no answer of
+    # either model was cut by it. a guess until a study of the answer length
+    llm_max_output_tokens: PositiveInt = 400
+    # the wait for a connection to the provider, before the first piece is waited for. a guess
+    llm_connect_timeout_s: PositiveFloat = 2.0
 
     # the audit record, one json line per request. the folder is under data/, which is never
     # committed. the queue holds records waiting for the disk, a record is about tens of KB, so

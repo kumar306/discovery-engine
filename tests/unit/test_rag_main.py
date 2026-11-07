@@ -156,6 +156,82 @@ async def test_the_http_client_to_query_is_closed_when_the_service_stops() -> No
     assert query.closed
 
 
+class FakeClaude(httpx.AsyncBaseTransport):
+    """The provider behind http, answering a stream of text pieces, recording the requests."""
+
+    def __init__(self) -> None:
+        self.seen: list[httpx.Request] = []
+        self.closed = False
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.seen.append(request)
+        pieces = ["Title 1 is red ", "[1]. ", "That is all."]
+        events = [{"type": "message_start", "message": {}}]
+        events += [
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": p}}
+            for p in pieces
+        ]
+        events.append({"type": "message_stop"})
+        body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+        return httpx.Response(200, content=body.encode())
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def test_the_model_is_the_stand_in_unless_the_setting_says_otherwise() -> None:
+    settings = RagSettings()
+    assert (settings.llm_provider, settings.llm_model_id) == ("stub", "claude-haiku-5-5")
+    assert (settings.llm_max_output_tokens, settings.llm_connect_timeout_s) == (400, 2.0)
+
+
+async def test_with_the_provider_claude_the_answer_comes_from_the_model_through_the_whole_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key")
+    claude = FakeClaude()
+    app = main.build(
+        RagSettings(llm_provider="anthropic"), query_transport=FakeQuery(), llm_transport=claude
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://rag"
+    ) as client:
+        response = await client.post("/v1/answer", json={"question": QUESTION})
+    events = frames(response.text)
+    assert events[-1][1]["finish"] == "stop"
+    assert "Title 1 is red" in "".join(
+        data["text"] for name, data in events if name == "token" and "text" in data
+    )
+    (request,) = claude.seen
+    assert request.headers["x-api-key"] == "sk-ant-test-key"
+    assert json.loads(request.content)["model"] == "claude-haiku-5-5"
+    assert json.loads(request.content)["max_tokens"] == 400
+
+
+async def test_the_http_client_to_the_model_is_closed_when_the_service_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key")
+    claude = FakeClaude()
+    app = main.build(
+        RagSettings(llm_provider="anthropic"), query_transport=FakeQuery(), llm_transport=claude
+    )
+    async with app.router.lifespan_context(app):
+        assert not claude.closed
+    assert claude.closed
+
+
+@pytest.mark.parametrize("key", [None, "", "   "])
+def test_the_provider_claude_without_a_key_does_not_start(
+    monkeypatch: pytest.MonkeyPatch, key: str | None
+) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    if key is not None:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", key)
+    with pytest.raises(RagConfigError, match="ANTHROPIC_API_KEY"):
+        main.build(RagSettings(llm_provider="anthropic"), llm_transport=FakeClaude())
+
+
 def test_a_model_limit_that_cannot_work_stops_the_service_before_it_starts() -> None:
     with pytest.raises(RagConfigError, match="llm_first_piece_s"):
         main.build(RagSettings(llm_first_token_timeout_s=3.0, llm_first_piece_s=3.0))

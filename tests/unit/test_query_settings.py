@@ -15,9 +15,13 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name)
 
 
-def test_the_reranker_is_off_by_default() -> None:
+def test_the_reranker_is_minilm_l6_by_default() -> None:
     settings = QuerySettings()
-    assert (settings.rerank_model, settings.rerank_threads, settings.rerank_batch) == (None, 2, 32)
+    assert (settings.rerank_model, settings.rerank_threads, settings.rerank_batch) == (
+        "Xenova/ms-marco-MiniLM-L-6-v2",
+        2,
+        32,
+    )
     assert settings.rerank_workers == 2
     assert settings.rerank_timeout_s == 0.15
     assert settings.max_inflight_rerank == 2

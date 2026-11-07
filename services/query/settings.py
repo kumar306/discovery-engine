@@ -36,8 +36,10 @@ class QuerySettings(IndexSettings, HealthSettings):
     # threads inside, so workers times embed_threads is what one process asks of the cores
     # a guess until the aws benchmark, the worker that indexes keeps one
     encode_workers: PositiveInt = 2
-    # the cross encoder that reorders chunks, a fastembed model name, None means no reranker
-    rerank_model: str | None = None
+    # the cross encoder that reorders chunks, a fastembed model name, None means no reranker. the
+    # study of the fetch size and the rerankers (S-C) chose MiniLM L6: the smallest of the four and
+    # the gain of the L12 is no bigger
+    rerank_model: str | None = "Xenova/ms-marco-MiniLM-L-6-v2"
     # cpu threads inside one cross encoder call; workers times this is what the reranker asks
     # of the cores. a guess until the aws benchmark
     rerank_threads: PositiveInt = 2

@@ -61,6 +61,7 @@ AUDITED_SETTINGS = {
     "llm_first_token_timeout_s",
     "llm_first_piece_s",
     "llm_piece_gap_s",
+    "llm_max_output_tokens",
     "answer_timeout_s",
 }
 

@@ -312,7 +312,8 @@ async def test_a_pool_without_a_model_gives_the_fusion_order_and_an_error_reason
 
 
 def test_no_model_in_the_settings_means_no_pool() -> None:
-    assert build_rerank_pool(QuerySettings(), QueryMetrics(CollectorRegistry())) is None
+    settings = QuerySettings(rerank_model=None)
+    assert build_rerank_pool(settings, QueryMetrics(CollectorRegistry())) is None
 
 
 async def test_the_pool_for_a_configured_model_is_wired_to_its_settings_and_metrics(
