@@ -349,6 +349,116 @@ def test_a_claim_that_cites_a_passage_that_is_not_there_is_not_usable() -> None:
         verdict_of(a_claim("Nike", 3))
 
 
+# ---- answers that tier 1 failed although the passage states what they say --------------------
+
+
+def verdict_in(text: str, passage: str) -> str:
+    return check_claim(Claim(text, (1,), starts_sentence=False), {1: passage}).verdict
+
+
+@pytest.mark.parametrize("text", ["Passage", "- Listing", "and Passages", "the Listings"])
+def test_the_words_passage_and_listing_are_never_names(text: str) -> None:
+    assert facts_of_claim(text, True) == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Passage 2 is a duvet cover set",
+        "passage #2 is a duvet cover set",
+        "Listings 1 and 3 are duvet cover sets",
+        "Passages 1, 2 and 3 are duvet cover sets",
+    ],
+)
+def test_the_number_that_names_a_passage_is_not_a_quantity(text: str) -> None:
+    assert facts_of_claim(text, True) == ()
+
+
+def test_a_number_after_a_passage_reference_is_still_a_fact() -> None:
+    assert facts_of_claim("Passage 2 has 600 thread count", True) == (Fact("number", "600"),)
+    assert facts_of_claim("the passage lists 4 colours", False) == (Fact("number", "4"),)
+
+
+@pytest.mark.parametrize(
+    "opener",
+    [
+        "Its",
+        "None",
+        "Note",
+        "If",
+        "Another",
+        "Other",
+        "Yes",
+        "Some",
+        "No",
+        "Neither",
+        "All",
+        "What",
+    ],
+)
+def test_more_common_words_that_open_a_sentence_are_not_names(opener: str) -> None:
+    assert facts_of_claim(f"{opener} fits well", True) == ()
+
+
+def test_a_capital_after_a_colon_opens_a_phrase_like_the_start_of_a_sentence() -> None:
+    facts = facts_of_claim("Dress (navy):** Made of 98% cotton", True)
+    assert Fact("name", "made") not in facts
+    assert Fact("number", "98", "%") in facts
+    # the same word in the middle of a claim is still a name
+    assert Fact("name", "made") in facts_of_claim("it has Made in Italy", False)
+
+
+@pytest.mark.parametrize(
+    ("claim", "passage"),
+    [
+        ("weighs 5 pounds", "Dumbbell | 5 lb vinyl coated"),
+        ("weighs 5 lbs", "Dumbbell | 5-Pound hand weight"),
+        ("a 36" + chr(0xB0) + " spot beam", "36 Degree spot light"),
+        ("it is 9 inches long", "length 9 in"),
+        ("it is 9 inches long", "length 9 inch"),
+        ("it is 3 feet long", "length 3 ft"),
+        ("a pack of 2 pieces", "set of 2 pcs"),
+        ("lasts 2 hours", "runs for 2 hr"),
+    ],
+)
+def test_two_names_of_one_unit_are_the_same_unit(claim: str, passage: str) -> None:
+    assert verdict_in(claim, passage) == "pass"
+
+
+@pytest.mark.parametrize(
+    ("claim", "passage"),
+    [
+        ("weighs 5 pounds", "Dumbbell | 6 lb vinyl coated"),
+        ("weighs 5 pounds", "Dumbbell | 5 oz vinyl coated"),
+        ("a 36" + chr(0xB0) + " spot beam", "36 inch spot light"),
+    ],
+)
+def test_another_number_or_another_kind_of_unit_still_fails(claim: str, passage: str) -> None:
+    assert verdict_in(claim, passage) == "fail"
+
+
+@pytest.mark.parametrize(
+    ("claim", "passage"),
+    [
+        ('a 30" x 40" blanket', "Blanket, 30x40, Blue"),
+        ('a 30" x 40" blanket', 'DIMENSIONS: 30"x40" CARE: wash'),
+        ('2.4" x 1.1" plates', "size 6.1 x 2.8 x 0.5 cm/ 2.4 x1.1x 0.2 inch"),
+    ],
+)
+def test_the_numbers_of_a_size_are_read_even_when_the_x_is_glued_to_them(
+    claim: str, passage: str
+) -> None:
+    assert verdict_in(claim, passage) == "pass"
+
+
+def test_a_size_with_another_number_still_fails() -> None:
+    assert verdict_in('a 30" x 50" blanket', "Blanket, 30x40, Blue") == "fail"
+
+
+def test_a_size_glued_to_letters_is_still_not_two_numbers() -> None:
+    assert [f for f in facts_of_claim("size 5xl and 2x", False) if f.kind == "number"] == []
+
+
 # ---- one recorded answer ---------------------------------------------------------------------
 
 

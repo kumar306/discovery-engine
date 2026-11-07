@@ -7,8 +7,11 @@ model saw, the raw answer it wrote), so it needs no model and costs nothing.
 
 It is a floor, not a verdict. It cannot catch a paraphrase that shares no word with the passage,
 a number that exists in the passage but belongs to another attribute, a negation or a comparison
-turned the wrong way, a unit conversion (it raises a false alarm), or a sentence with no marker
-at all (it counts those and says so). A claim with no number and no name has no verdict either way.
+turned the wrong way, a real unit conversion such as cm to inches (it raises a false alarm), or a
+sentence with no marker at all (it counts those and says so). A claim with no number and no name
+has no verdict either way. Two names of one unit (`lb`, `pound`, `pounds`) are one unit, the
+answer's own words about the passages ("Passage 2 is") are not facts, and a size written `30x40`
+is two numbers.
 """
 
 # the flow of one run, from the audit record to the counts
@@ -52,9 +55,19 @@ UNITS = frozenset(
         "ml", "cl", "l", "gal", "v", "w", "kw", "mah", "wh", "kwh", "mb", "gb", "tb",
         "hz", "khz", "mhz", "ghz", "pack", "packs", "pc", "pcs", "piece", "pieces",
         "ct", "count", "pair", "pairs", "hr", "hrs", "hour", "hours", "min", "mins",
-        "minute", "minutes", "year", "years", "month", "months",
+        "minute", "minutes", "year", "years", "month", "months", "degree", "degrees", "foot",
     }
 )  # fmt: skip
+
+# the names of one unit are written as the first one of their group, so "5 pounds" in a claim finds
+# "5 lb" in a passage. only names of the same unit are here, a conversion (cm to inches) is not
+UNIT_CANONICAL = {
+    "inch": "in", "inches": "in", "lbs": "lb", "pound": "lb", "pounds": "lb", "ounce": "oz",
+    "ounces": "oz", "feet": "ft", "foot": "ft", "degree": "°", "degrees": "°", "pcs": "pc",
+    "piece": "pc", "pieces": "pc", "packs": "pack", "pairs": "pair", "hrs": "hr", "hour": "hr",
+    "hours": "hr", "mins": "min", "minute": "min", "minutes": "min", "years": "year",
+    "months": "month", "count": "ct",
+}  # fmt: skip
 
 # one line of a passage in the prompt starts with its number in square brackets
 PASSAGE_LINE = re.compile(r"\[(\d+)\] ")
@@ -64,14 +77,27 @@ SENTENCE = re.compile(r".+?(?:[.!?]+(?=\s|$)|\n|$)", re.DOTALL)
 # a number: an optional currency sign, then digits with points or commas inside, not glued to
 # the end of a word ("A4") or to a longer number
 NUMBER = re.compile(r"(?:([$€£])\s?)?(?<![\w.,])(\d+(?:[.,]\d+)*)")
-# what follows a number: an optional space and a word (or % or a degree sign)
-AFTER_NUMBER = re.compile(r"(\s?)(%|°|[^\W\d_]+)")
+# what follows a number: an optional space or hyphen and a word (or % or a degree sign)
+AFTER_NUMBER = re.compile(r"([\s-]?)(%|°|[^\W\d_]+)")
 WORD = re.compile(r"\w+")
 # the words that open a sentence without being a name. only these are skipped at the start of
 # a sentence, any other capitalised first word (a brand, a product) is checked. a guess
 SENTENCE_OPENERS = frozenset(
-    {"the", "it", "this", "these", "both", "they", "we", "a", "an", "and", "but", "so"}
+    {
+        "the", "it", "its", "this", "these", "both", "they", "we", "a", "an", "and", "but", "so",
+        "if", "no", "yes", "none", "neither", "note", "another", "other", "some", "all", "what",
+        "made",
+    }
+)  # fmt: skip
+# the answer's own words about the passages, never facts about a product ("Passage 2 is a ...")
+LISTING_WORDS = frozenset({"passage", "passages", "listing", "listings"})
+# "passage 2", "passage #2", "listings 1 and 3", "passages 1, 2 and 3": the numbers are passage
+# numbers, not quantities
+LISTING_REFERENCE = re.compile(
+    r"\b(?:passages?|listings?)\s*#?\d+(?:\s*(?:,|and|&)\s*\d+)*", re.IGNORECASE
 )
+# the x of a size: after a digit or an inch mark, before a digit ("30x40", "2.4 x1.1x 0.2", 30"x40")
+DIMENSION_X = re.compile(r"(?<=[\d\"'\u201d\u2033])\s*[x\u00d7](?=\s*\d)")
 
 
 class RecordNotUsable(Exception):
@@ -291,6 +317,9 @@ def numbers_in(text: str) -> list[tuple[int, Fact]]:
     its unit. Digits glued to other letters (`3rd`, `4k`) are part of a word, not a number.
     """
     normalised = unicodedata.normalize("NFKC", text).casefold()
+    # the x of a size is blanked with spaces of its own length (the positions stay), so "30x40"
+    # reads as 30 and 40 and not as the digits of a word
+    normalised = DIMENSION_X.sub(lambda match: " " * len(match.group()), normalised)
     numbers: list[tuple[int, Fact]] = []
     for match in NUMBER.finditer(normalised):
         value = match.group(2)
@@ -304,7 +333,7 @@ def numbers_in(text: str) -> list[tuple[int, Fact]]:
         following = AFTER_NUMBER.match(normalised, match.end())
         if following and not unit:
             if following.group(2) in UNITS:
-                unit = following.group(2)
+                unit = UNIT_CANONICAL.get(following.group(2), following.group(2))
             elif not following.group(1):
                 # letters glued to the digits: "3rd", "4k", "5xl"
                 continue
@@ -325,19 +354,29 @@ def facts_of_claim(text: str, starts_sentence: bool) -> tuple[Fact, ...]:
     """The numbers and the names a claim states, each once, in the order they are written.
 
     A name is a word that starts with a capital letter and has two letters or more (`Nike`,
-    `USB`). The first word of a sentence is skipped only when it is one of the common words in
-    `SENTENCE_OPENERS` (`The`, `It`, `Both`): a capital there is grammar. Any other first word,
-    such as a brand, is a name and is checked.
+    `USB`). The first word of a sentence, or a word after a colon, is skipped only when it is one
+    of the common words in `SENTENCE_OPENERS` (`The`, `It`, `Note`): a capital there is grammar.
+    Any other first word, such as a brand, is a name and is checked. The words of `LISTING_WORDS`
+    and the numbers after them ("Passage 2") say which passage, not what a product is, so they
+    are not facts.
     """
-    found = list(numbers_in(text))
-    normalised = unicodedata.normalize("NFKC", text)
+    # a reference to a passage ("Passage 2") is blanked with spaces of its own length first
+    blanked = LISTING_REFERENCE.sub(lambda match: " " * len(match.group()), text)
+    found = list(numbers_in(blanked))
+    normalised = unicodedata.normalize("NFKC", blanked)
     for index, word in enumerate(WORD.finditer(normalised)):
+        lowered = word.group().casefold()
+        # a capital after a colon opens a phrase, as the start of a sentence does
+        opens_phrase = (starts_sentence and index == 0) or (
+            ":" in normalised[max(0, word.start() - 4) : word.start()]
+        )
         if (
             word.group()[0].isupper()
             and len(word.group()) >= 2
-            and not (starts_sentence and index == 0 and word.group().casefold() in SENTENCE_OPENERS)
+            and lowered not in LISTING_WORDS
+            and not (opens_phrase and lowered in SENTENCE_OPENERS)
         ):
-            found.append((word.start(), Fact("name", word.group().casefold())))
+            found.append((word.start(), Fact("name", lowered)))
     facts: list[Fact] = []
     for _, fact in sorted(found, key=lambda pair: pair[0]):
         if fact not in facts:
@@ -357,10 +396,11 @@ def facts_of_claim(text: str, starts_sentence: bool) -> tuple[Fact, ...]:
 def check_claim(claim: Claim, passages: Mapping[int, str]) -> ClaimCheck:
     """Test that every fact of the claim is in one of the passages it cites.
 
-    A number written with a unit needs the same number with the same unit. A number written
-    without one matches that number with any unit or none, and only as a whole number (`10` is
-    not found in `100`). A name matches a whole word in any case. With two passages cited side
-    by side a fact may be in either one.
+    A number written with a unit needs the same number with the same unit (`lb`, `pound` and
+    `pounds` are one unit, `lb` and `oz` are not). A number written without one matches that
+    number with any unit or none, and only as a whole number (`10` is not found in `100`). A name
+    matches a whole word in any case. With two passages cited side by side a fact may be in
+    either one.
     """
     facts = facts_of_claim(claim.text, claim.starts_sentence)
     if not facts:
