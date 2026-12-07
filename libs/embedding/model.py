@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from fastembed import SparseTextEmbedding, TextEmbedding
+from fastembed.common.model_description import ModelSource, PoolingType
 
 from libs.embedding.settings import ModelSettings
 from libs.resilience.retry import PermanentError, TransientError
@@ -247,7 +248,27 @@ def build_onnx_embedder(
     workers: int = 1,
     wait_observer: Callable[[float], None] | None = None,
 ) -> OnnxEmbedder:
-    dense = TextEmbedding(settings.dense_model, threads=settings.embed_threads)
+    if settings.dense_model_path:
+        # our own model from a folder (the fine tuned retriever): fastembed is told how it makes one
+        # vector per text, the BGE way (the first token's vector, scaled to length 1), and where the
+        # files are; a name is registered once per process, fastembed refuses the same name twice
+        known = {model["model"] for model in TextEmbedding.list_supported_models()}
+        if settings.dense_model not in known:
+            TextEmbedding.add_custom_model(
+                settings.dense_model,
+                pooling=PoolingType.CLS,
+                normalization=True,
+                sources=ModelSource(hf=settings.dense_model),
+                dim=settings.dense_dim,
+                model_file="model.onnx",
+            )
+        dense = TextEmbedding(
+            settings.dense_model,
+            specific_model_path=settings.dense_model_path,
+            threads=settings.embed_threads,
+        )
+    else:
+        dense = TextEmbedding(settings.dense_model, threads=settings.embed_threads)
     sparse = SparseTextEmbedding("Qdrant/bm25", avg_len=settings.bm25_avg_len)
     # fastembed types its model as a base class that has no tokenizer, the onnx one has
     hf_tokenizer = dense.model.tokenizer  # type: ignore[attr-defined]

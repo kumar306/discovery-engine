@@ -61,6 +61,19 @@ def test_changing_any_part_changes_the_version(change: dict[str, object], expect
     assert EmbedSettings(**change).model_version == expected  # type: ignore[arg-type]
 
 
+def test_a_local_model_folder_is_off_by_default_and_gives_the_model_its_own_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert EmbedSettings().dense_model_path == ""
+    monkeypatch.setenv("EMBED_DENSE_MODEL", "local/bge-small-en-v1.5-esci-ft")
+    monkeypatch.setenv("EMBED_DENSE_MODEL_PATH", "/models/bge-small-en-v1.5-esci-ft")
+    settings = EmbedSettings()
+    assert settings.dense_model_path == "/models/bge-small-en-v1.5-esci-ft"
+    # the fine tuned model has its own version, so its vectors never land in the stock model's
+    # collection
+    assert settings.model_version == "bge-small-en-v1.5-esci-ft_bm25-a256_1"
+
+
 def test_the_version_follows_an_environment_override_of_a_part(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

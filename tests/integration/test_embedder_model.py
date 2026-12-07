@@ -7,6 +7,7 @@ the first download), no other service.
 
 import asyncio
 import math
+import os
 from collections.abc import Iterator
 from itertools import pairwise
 
@@ -18,6 +19,10 @@ from services.embed.compose import compose
 from services.embed.settings import EmbedSettings
 
 TIMEOUT = 120.0
+# the exported fine tuned retriever (model.onnx plus tokenizer files); it is not in the repo, so
+# the test that needs it runs only where the folder is
+FINE_TUNED_DIR = os.environ.get("FINE_TUNED_MODEL_DIR", "")
+FINE_TUNED_NAME = "local/bge-small-en-v1.5-esci-ft"
 
 
 @pytest.fixture(scope="module")
@@ -133,6 +138,27 @@ async def test_verify_passes_for_the_right_size_and_stops_a_wrong_one(
             await wrong.verify()
     finally:
         wrong.close()
+
+
+@pytest.mark.skipif(not FINE_TUNED_DIR, reason="set FINE_TUNED_MODEL_DIR to the exported model")
+async def test_a_fine_tuned_model_from_a_local_folder_gives_unit_vectors_of_its_own(
+    embedder: OnnxEmbedder,
+) -> None:
+    settings = EmbedSettings(dense_model=FINE_TUNED_NAME, dense_model_path=FINE_TUNED_DIR)
+    tuned = build_onnx_embedder(settings)
+    # a second build in the same process works too, fastembed refuses to register one name twice
+    build_onnx_embedder(settings).close()
+    try:
+        (ours,) = await tuned.embed(["wireless mouse"], TIMEOUT)
+        (stock,) = await embedder.embed(["wireless mouse"], TIMEOUT)
+    finally:
+        tuned.close()
+    assert len(ours.dense) == 384
+    assert math.sqrt(sum(x * x for x in ours.dense)) == pytest.approx(1.0, abs=1e-4)
+    # really the other model: the same text lands somewhere else
+    assert cosine(ours.dense, stock.dense) < 0.999
+    # the same tokenizer, so the composer still counts and cuts the same tokens
+    assert tuned.tokenizer.spans("wireless mouse") == embedder.tokenizer.spans("wireless mouse")
 
 
 async def test_many_queries_at_once_on_several_model_threads_match_one_by_one() -> None:

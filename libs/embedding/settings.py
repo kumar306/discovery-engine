@@ -10,6 +10,10 @@ class ModelSettings(BaseSettings):
     # the dense model and the size of its vectors, the startup check compares the two
     dense_model: str = "BAAI/bge-small-en-v1.5"
     dense_dim: PositiveInt = 384
+    # a folder with model.onnx and the tokenizer files, for a model fastembed does not ship
+    # (our fine tuned retriever); empty: dense_model is a fastembed model name, downloaded on
+    # first use as before
+    dense_model_path: str = ""
     # the bm25 length normalisation assumes this average chunk length in tokens
     # k and b stay at the fastembed defaults, changing them is a code change that bumps the revision
     bm25_avg_len: PositiveFloat = 256.0
