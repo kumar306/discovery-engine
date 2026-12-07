@@ -6,7 +6,8 @@ name: search-platform-box
 services:
   qdrant:
     image: qdrant/qdrant:v1.17.1
-    volumes: ["/opt/sp/qdrant:/qdrant/storage", "/opt/sp/snapshots:/qdrant/snapshots:ro"]
+    # qdrant writes a tmp folder inside its snapshots folder at start up, so it cannot be read only
+    volumes: ["/opt/sp/qdrant:/qdrant/storage", "/opt/sp/snapshots:/qdrant/snapshots"]
     # loopback only: the bootstrap restores the collection from the box itself, nothing outside reaches it
     ports: ["127.0.0.1:6333:6333"]
     healthcheck:
