@@ -1,0 +1,10 @@
+.venv
+.git
+**/__pycache__
+data
+docs
+models
+benchmarks/results
+deploy/terraform/.terraform
+*.tfstate*
+.claude

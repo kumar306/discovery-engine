@@ -1,0 +1,53 @@
+# The hot path on one gpu box: qdrant, the relevance service on the gpu, and the query service using the
+# fine tuned retriever and the relevance service. Paths under /opt/sp are filled by deploy/box/bootstrap.sh
+# from the artifacts bucket; licensed data and model files are mounted read only, never baked in.
+name: search-platform-box
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.17.1
+    volumes: ["/opt/sp/qdrant:/qdrant/storage", "/opt/sp/snapshots:/qdrant/snapshots:ro"]
+    # loopback only: the bootstrap restores the collection from the box itself, nothing outside reaches it
+    ports: ["127.0.0.1:6333:6333"]
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  relevance:
+    build: { context: /opt/sp/src, dockerfile: deploy/docker/relevance.Dockerfile }
+    environment:
+      RELEVANCE_HOST: 0.0.0.0
+      RELEVANCE_MODEL_DIR: /models/deberta
+      RELEVANCE_PRODUCTS_PATH: /data/products.parquet
+      RELEVANCE_DEVICE: cuda
+    volumes: ["/opt/sp/models/deberta:/models/deberta:ro", "/opt/sp/data:/data:ro"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, count: 1, capabilities: [gpu] }]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8020/readyz')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+
+  query:
+    build: { context: /opt/sp/src, dockerfile: deploy/docker/app.Dockerfile }
+    command: ["python", "-m", "services.query.main"]
+    environment:
+      QUERY_HOST: 0.0.0.0
+      QUERY_QDRANT_URL: http://qdrant:6333
+      # the fine tuned retriever and its collection; rollback: the stock model and chunks_esci_ranker
+      QUERY_QDRANT_COLLECTION: chunks_esci_ranker_ft
+      QUERY_DENSE_MODEL: local/bge-small-en-v1.5-esci-ft
+      QUERY_DENSE_MODEL_PATH: /models/bge
+      # DeBERTa ranks the first 200 fused products (the depth it was evaluated at), so each
+      # retriever returns 300, as in the evaluation; rollback: unset the url
+      QUERY_RELEVANCE_URL: http://relevance:8020
+      QUERY_CANDIDATES_PER_RETRIEVER: "300"
+    volumes: ["/opt/sp/models/bge:/models/bge:ro"]
+    ports: ["8010:8010"]
+    depends_on:
+      qdrant: { condition: service_healthy }
