@@ -69,12 +69,15 @@ class QuerySettings(IndexSettings, HealthSettings):
     # keeps the fusion order. search sends its first relevance_candidates fused products. the chunk
     # flow never uses it: it judges a whole product, not which chunk answers a question
     relevance_url: str | None = None
-    # the whole call, then the fusion order stays; a guess until the aws benchmark (the 150 ms
-    # budget is for the whole search, so this must end up well under it)
-    relevance_timeout_s: PositiveFloat = 0.5
-    # products of the fusion order sent to be scored; 200 is the depth the model was evaluated at
-    # (policy B at 200 candidates); the retrievers must return enough for it
-    # (candidates_per_retriever)
-    relevance_candidates: PositiveInt = 200
+    # the whole call, then the fusion order stays. set from the aws benchmark (2026-12-07, one
+    # T4, fp16): retrieval takes about 60 to 75 ms at p95, scoring 30 products about 82 ms, so the
+    # relevance stage gets 0.1 s and search stays near its 150 ms budget at any load: under
+    # overload it answers in fusion order instead of queueing
+    relevance_timeout_s: PositiveFloat = 0.1
+    # products of the fusion order sent to be scored. the cost is about 2.5 ms per product on a
+    # T4 in fp16; measured: 30 gives p95 147 ms at about 7 searches a second (nDCG@10 0.756 on the
+    # selection queries, 0.777 at 200, 0.697 with no relevance stage). the retrievers must return
+    # enough for it (candidates_per_retriever)
+    relevance_candidates: PositiveInt = 30
     # characters of the best chunk shown as the snippet of a result
     snippet_chars: PositiveInt = 300

@@ -27,7 +27,7 @@ POST /v1/score {"query": "...", "product_ids": ["B0...", ...]}      (at most REL
   -> {"scores": [0.93, null, ...]}     null: a product with no fields in the store
 ```
 
-The caller, `services/query` `/v1/search`, sends the first `QUERY_RELEVANCE_CANDIDATES` (200) fused
+The caller, `services/query` `/v1/search`, sends the first `QUERY_RELEVANCE_CANDIDATES` (30) fused
 products and orders them best first, the unscored ones after, the rest of the fusion order after.
 
 Contracts: a query longer than 93 tokens (training always left at least 32 tokens for the product) is
@@ -47,7 +47,8 @@ difference below 1e-5. A change to `text.py` changes what the model sees, so it 
 | `MODEL_DIR` | `models/deberta-v3-base-esci` | `model.onnx` + `tokenizer.json` (exported from the training checkpoint) |
 | `PRODUCTS_PATH` | `data/relevance/products.parquet` | ESCI product fields, licensed data, never in the repo or an image |
 | `DEVICE` | `cuda` | `cpu` for a laptop (correct, slow); asking for `cuda` without a GPU stops the process |
-| `BATCH_SIZE`, `MAX_INFLIGHT`, `TIMEOUT_S` | 64, 4, 1.0 | guesses until the AWS benchmark |
+| `BATCH_SIZE`, `MAX_INFLIGHT`, `TIMEOUT_S` | 64, 2, 1.0 | max in flight from the AWS benchmark (one running, one waiting) |
+| `RUNTIME` | `onnx` | `torch_fp16` on the GPU box: 3x faster on a T4, same top 10 |
 | `MAX_BODY_BYTES` | 65536 | a larger body is refused (413) before it is read |
 
 ## Failure modes
