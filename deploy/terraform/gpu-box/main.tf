@@ -139,6 +139,13 @@ locals {
     #!/bin/bash
     shutdown -h +${var.max_hours * 60}
   EOT
+  # the load generator is a plain ubuntu image: it also needs the aws cli to fetch the benchmark
+  load_generator_boot = <<-EOT
+    #!/bin/bash
+    shutdown -h +${var.max_hours * 60}
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq && apt-get install -y -qq awscli
+  EOT
 }
 
 resource "aws_instance" "gpu_box" {
@@ -170,7 +177,7 @@ resource "aws_instance" "load_generator" {
   # powers off after max_hours whatever happens, and a power off terminates: a forgotten box cannot
   # run up the bill
   instance_initiated_shutdown_behavior = "terminate"
-  user_data                            = local.self_destruct
+  user_data                            = local.load_generator_boot
   ami                                  = data.aws_ssm_parameter.cpu_ami.value
   instance_type                        = var.load_generator_instance_type
   subnet_id                            = data.aws_subnets.default.ids[0]
