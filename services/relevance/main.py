@@ -27,6 +27,7 @@ def build(settings: RelevanceSettings | None = None) -> FastAPI:
                 Path(settings.products_path),
                 settings.device,
                 settings.batch_size,
+                settings.runtime,
             )
         )
         try:

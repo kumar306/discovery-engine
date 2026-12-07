@@ -9,6 +9,7 @@ the score the model was evaluated on. A product id the store does not know gets 
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import onnxruntime as ort
@@ -136,21 +137,28 @@ def read_products(path: Path, tokenizer: Tokenizer) -> dict[str, ProductTokens]:
 
 
 def load_relevance_model(
-    model_dir: Path, products_path: Path, device: str, batch_size: int
+    model_dir: Path, products_path: Path, device: str, batch_size: int, runtime: str = "onnx"
 ) -> RelevanceModel:
     """The tokenizer and the onnx file from model_dir, the product fields from products_path."""
     tokenizer = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
     # the layout in libs.relevance.text hard codes these two ids, another vocabulary stops here
     if tokenizer.token_to_id("[CLS]") != CLS_ID or tokenizer.token_to_id("[SEP]") != SEP_ID:
         raise ValueError("the tokenizer's [CLS] or [SEP] id is not the one the input layout uses")
-    # the cuda provider when asked for; onnx runtime falls back to the cpu one by itself when
-    # the gpu is missing, so the service checks which one it really got
-    providers = (
-        ["CUDAExecutionProvider", "CPUExecutionProvider"]
-        if device == "cuda"
-        else ["CPUExecutionProvider"]
-    )
-    session = ort.InferenceSession(str(model_dir / "model.onnx"), providers=providers)
-    if device == "cuda" and session.get_providers()[0] != "CUDAExecutionProvider":
-        raise RuntimeError("the gpu was asked for but onnx runtime runs on the cpu")
+    session: Any
+    if runtime == "torch_fp16":
+        # the gpu runtime (see torch_runtime.py for why); PyTorch is only in the gpu image
+        from services.relevance.torch_runtime import TorchFp16Session
+
+        session = TorchFp16Session(model_dir)
+    else:
+        # the cuda provider when asked for; onnx runtime falls back to the cpu one by itself when
+        # the gpu is missing, so the service checks which one it really got
+        providers = (
+            ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            if device == "cuda"
+            else ["CPUExecutionProvider"]
+        )
+        session = ort.InferenceSession(str(model_dir / "model.onnx"), providers=providers)
+        if device == "cuda" and session.get_providers()[0] != "CUDAExecutionProvider":
+            raise RuntimeError("the gpu was asked for but onnx runtime runs on the cpu")
     return RelevanceModel(session, tokenizer, read_products(products_path, tokenizer), batch_size)

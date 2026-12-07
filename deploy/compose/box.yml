@@ -23,6 +23,7 @@ services:
       RELEVANCE_MODEL_DIR: /models/deberta
       RELEVANCE_PRODUCTS_PATH: /data/products.parquet
       RELEVANCE_DEVICE: cuda
+      RELEVANCE_RUNTIME: torch_fp16
     volumes: ["/opt/sp/models/deberta:/models/deberta:ro", "/opt/sp/data:/data:ro"]
     deploy:
       resources:

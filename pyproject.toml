@@ -86,7 +86,7 @@ plugins = ["pydantic.mypy"]
 files = ["services", "libs", "analytics", "eval", "loadtest"]
 
 [[tool.mypy.overrides]]
-module = ["aiokafka.*", "fastembed.*", "lightgbm.*", "pyspark.*", "locust.*", "testcontainers.*", "pyarrow.*", "onnxruntime.*"]
+module = ["aiokafka.*", "fastembed.*", "lightgbm.*", "pyspark.*", "locust.*", "testcontainers.*", "pyarrow.*", "onnxruntime.*", "torch.*", "transformers.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

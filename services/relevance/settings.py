@@ -20,6 +20,9 @@ class RelevanceSettings(HealthSettings):
     products_path: str = "data/relevance/products.parquet"
     # cuda on the gpu box, cpu on a laptop (slow, for correctness only)
     device: Literal["cuda", "cpu"] = "cuda"
+    # onnx (fp32, any device) or torch_fp16 (the gpu box: 3x faster on the T4, same top 10; it
+    # needs model.pt and config.json in model_dir and PyTorch, which only the gpu image has)
+    runtime: Literal["onnx", "torch_fp16"] = "onnx"
     # pairs per model call; a guess until the aws benchmark
     batch_size: PositiveInt = 64
     # the most products one request may ask about; search sends 200

@@ -10,7 +10,7 @@ COPY pyproject.toml uv.lock ./
 # only the dependencies are installed, the code runs from /app (the service needs no wheel of the project)
 RUN uv sync --frozen --no-dev --no-install-project --python 3.12 \
     && uv pip uninstall --python /app/.venv onnxruntime \
-    && uv pip install --python /app/.venv onnxruntime-gpu==1.22.0
+    && uv pip install --python /app/.venv onnxruntime-gpu==1.22.0     && uv pip install --python /app/.venv torch==2.5.1 --index-url https://download.pytorch.org/whl/cu124     && uv pip install --python /app/.venv transformers==4.46.3 sentencepiece protobuf
 COPY libs libs
 COPY services services
 RUN useradd --uid 10001 --no-create-home app
