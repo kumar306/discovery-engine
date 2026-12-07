@@ -65,5 +65,16 @@ class QuerySettings(IndexSettings, HealthSettings):
     # loading the model and the first call may take this long, then the service starts without
     # a reranker. a guess, the baked model files load from local disk
     rerank_start_timeout_s: PositiveFloat = 120.0
+    # the relevance service (DeBERTa on the gpu), product search only; None means off and search
+    # keeps the fusion order. search sends its first relevance_candidates fused products. the chunk
+    # flow never uses it: it judges a whole product, not which chunk answers a question
+    relevance_url: str | None = None
+    # the whole call, then the fusion order stays; a guess until the aws benchmark (the 150 ms
+    # budget is for the whole search, so this must end up well under it)
+    relevance_timeout_s: PositiveFloat = 0.5
+    # products of the fusion order sent to be scored; 200 is the depth the model was evaluated at
+    # (policy B at 200 candidates); the retrievers must return enough for it
+    # (candidates_per_retriever)
+    relevance_candidates: PositiveInt = 200
     # characters of the best chunk shown as the snippet of a result
     snippet_chars: PositiveInt = 300

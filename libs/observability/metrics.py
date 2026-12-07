@@ -140,6 +140,13 @@ class QueryMetrics:
             ["reason"],
             registry=registry,
         )
+        # reason: timeout, overloaded or error, why a search answer kept the fusion order
+        self.relevance_fallbacks = Counter(
+            "query_relevance_fallback_total",
+            "Search answers given in fusion order because the relevance service could not score.",
+            ["reason"],
+            registry=registry,
+        )
         # chunks not sent to the cross encoder (pair too long), they stay in the answer
         self.rerank_skipped = Counter(
             "query_rerank_skipped_total",

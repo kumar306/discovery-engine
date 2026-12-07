@@ -9,7 +9,8 @@ reciprocal rank fusion. If one retriever fails, the answer comes from the other 
 import asyncio
 import logging
 import time
-from typing import Annotated, Literal
+from collections.abc import Sequence
+from typing import Annotated, Literal, Protocol
 
 from fastapi import FastAPI, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -20,6 +21,7 @@ from libs.schemas.documents import Locale
 from services.query.api_models import ErrorBody, ValidationFailedBody
 from services.query.encoder import QueryEncoder
 from services.query.primitives import Hit, QueryText, Retrieval, Unavailable, rrf
+from services.query.rerank import RerankUnavailable
 from services.query.search import Filters, QdrantSearch
 from services.query.settings import QuerySettings
 
@@ -61,6 +63,8 @@ class ResultItem(BaseModel):
     color: str | None
     # the fusion score, only meaningful for comparing results of this one answer
     score: float
+    # the relevance model's score when it ordered this answer, None when it did not
+    relevance: float | None = None
     snippet: str
     explain: Explain | None
 
@@ -73,6 +77,12 @@ class SearchResponse(BaseModel):
     timings_ms: dict[str, float]
 
 
+class RelevanceScorer(Protocol):
+    """What the search flow needs from the relevance service; the http client and test stubs fit."""
+
+    async def score_products(self, query: str, doc_ids: Sequence[str]) -> list[float | None]: ...
+
+
 class SearchFlow:
     def __init__(
         self,
@@ -80,11 +90,14 @@ class SearchFlow:
         search: QdrantSearch,
         settings: QuerySettings,
         metrics: QueryMetrics,
+        relevance: RelevanceScorer | None = None,
     ) -> None:
         self._encoder = encoder
         self._search = search
         self._settings = settings
         self._metrics = metrics
+        # None: no relevance stage, the answer is the fusion order
+        self._relevance = relevance
 
     async def run(self, request: SearchRequest, request_id: str) -> SearchResponse:
         filters = Filters(
@@ -130,6 +143,46 @@ class SearchFlow:
             for position, hit in enumerate(hits, start=1):
                 if hit.doc_id not in shown or position < shown[hit.doc_id][0]:
                     shown[hit.doc_id] = (position, hit)
+        fuse_seconds = time.perf_counter() - started
+        self._metrics.stage_seconds.labels(flow="search", stage="fuse").observe(fuse_seconds)
+        timings["fuse"] = fuse_seconds * 1000
+
+        # the relevance stage: the first relevance_candidates of the fusion order are scored and put
+        # best first, a product it could not score follows the scored ones in fusion order, and the
+        # rest of the fusion order comes after them; any failure keeps the fusion order and says so
+        relevance_of: dict[str, float] = {}
+        if self._relevance is not None and fused:
+            relevance_started = time.perf_counter()
+            head = fused[: self._settings.relevance_candidates]
+            try:
+                scores = await self._relevance.score_products(
+                    request.query, [item.key for item in head]
+                )
+            except RerankUnavailable as error:
+                degraded.append("rerank")
+                self._metrics.relevance_fallbacks.labels(reason=error.reason).inc()
+                # a failure is timed too, or the dashboard looks best exactly when the service
+                # is struggling
+                self._metrics.stage_seconds.labels(flow="search", stage="relevance").observe(
+                    time.perf_counter() - relevance_started
+                )
+            else:
+                scored = [
+                    (item, score)
+                    for item, score in zip(head, scores, strict=True)
+                    if score is not None
+                ]
+                # best first, python's sort keeps the fusion order between equal scores
+                scored.sort(key=lambda pair: -pair[1])
+                unscored = [item for item, score in zip(head, scores, strict=True) if score is None]
+                fused = [item for item, _ in scored] + unscored + fused[len(head) :]
+                relevance_of = {item.key: score for item, score in scored}
+                relevance_seconds = time.perf_counter() - relevance_started
+                self._metrics.stage_seconds.labels(flow="search", stage="relevance").observe(
+                    relevance_seconds
+                )
+                timings["relevance"] = relevance_seconds * 1000
+
         results = []
         for item in fused[: request.k]:
             best = shown[item.key][1]
@@ -140,6 +193,7 @@ class SearchFlow:
                     brand=best.brand,
                     color=best.color,
                     score=item.score,
+                    relevance=relevance_of.get(item.key),
                     snippet=best.text[: self._settings.snippet_chars],
                     explain=Explain(
                         dense_rank=item.ranks.get("dense"),
@@ -150,9 +204,6 @@ class SearchFlow:
                     else None,
                 )
             )
-        fuse_seconds = time.perf_counter() - started
-        self._metrics.stage_seconds.labels(flow="search", stage="fuse").observe(fuse_seconds)
-        timings["fuse"] = fuse_seconds * 1000
         return SearchResponse(
             request_id=request_id, results=results, degraded=degraded, timings_ms=timings
         )

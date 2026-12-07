@@ -135,7 +135,11 @@ class FakeReranker:
 
 class Rig:
     def __init__(
-        self, probes: dict[str, Any] | None = None, reranker: Any = None, **settings: Any
+        self,
+        probes: dict[str, Any] | None = None,
+        reranker: Any = None,
+        relevance: Any = None,
+        **settings: Any,
     ) -> None:
         self.settings = QuerySettings(**settings)
         self.encoder = FakeEncoder()
@@ -144,7 +148,7 @@ class Rig:
         self.registry = CollectorRegistry()
         metrics = QueryMetrics(self.registry)
         self.app: FastAPI = create_app(
-            SearchFlow(self.encoder, self.search, self.settings, metrics),  # type: ignore[arg-type]
+            SearchFlow(self.encoder, self.search, self.settings, metrics, relevance),  # type: ignore[arg-type]
             ChunkFlow(self.encoder, self.search, self.settings, metrics, self.reranker),  # type: ignore[arg-type]
             self.settings,
             metrics,
@@ -190,6 +194,52 @@ async def chunks(rig: Rig, body: Any) -> httpx.Response:
 def both_retrievers_answer(rig: Rig) -> None:
     rig.search.grouped["dense"] = [hit("a"), hit("b"), hit("c")]
     rig.search.grouped["bm25"] = [hit("b"), hit("a"), hit("d")]
+
+
+class FakeRelevance:
+    """Stands in for the relevance service in the search flow: a fixed score per product."""
+
+    def __init__(self, scores: dict[str, float | None]) -> None:
+        self.scores = scores
+        self.error: BaseException | None = None
+        self.asked: list[list[str]] = []
+
+    async def score_products(self, query: str, doc_ids: Sequence[str]) -> list[float | None]:
+        self.asked.append(list(doc_ids))
+        if self.error is not None:
+            raise self.error
+        return [self.scores.get(doc_id, 0.0) for doc_id in doc_ids]
+
+
+async def test_flow_s_orders_the_fused_candidates_by_relevance_when_configured() -> None:
+    relevance = FakeRelevance({"d": 0.9, "c": 0.5, "a": 0.1, "b": None})
+    rig = Rig(relevance=relevance, relevance_candidates=3)
+    both_retrievers_answer(rig)
+    body = (await search(rig, {"query": "red shoes"})).json()
+    # only the first three of the fusion order (a, b, c) are sent; scored best first, the unscored
+    # one after them, and what was not sent keeps its place after
+    assert relevance.asked == [["a", "b", "c"]]
+    assert [item["doc_id"] for item in body["results"]] == ["c", "a", "b", "d"]
+    assert body["degraded"] == []
+
+
+async def test_flow_s_keeps_the_fusion_order_when_the_relevance_service_fails() -> None:
+    relevance = FakeRelevance({})
+    relevance.error = RerankUnavailable("timeout")
+    rig = Rig(relevance=relevance)
+    both_retrievers_answer(rig)
+    body = (await search(rig, {"query": "red shoes"})).json()
+    assert [item["doc_id"] for item in body["results"]] == ["a", "b", "c", "d"]
+    assert body["degraded"] == ["rerank"]
+    fallbacks = rig.registry.get_sample_value(
+        "query_relevance_fallback_total", {"reason": "timeout"}
+    )
+    assert fallbacks == 1
+    # the failed call is timed too
+    timed = rig.registry.get_sample_value(
+        "query_stage_seconds_count", {"flow": "search", "stage": "relevance"}
+    )
+    assert timed == 1
 
 
 async def test_flow_s_fuses_the_two_product_rankings(rig: Rig) -> None:
@@ -848,8 +898,12 @@ async def test_both_retrievers_failing_is_still_a_503_and_no_rerank_is_tried(
     assert reranked_rig.reranker.calls == []
 
 
-def test_flow_s_never_imports_the_reranker() -> None:
-    assert "services.query.rerank" not in imports_of(QUERY_PACKAGE / "flow_search.py")
+def test_flow_s_never_imports_the_cpu_cross_encoder() -> None:
+    # search has a relevance stage (the gpu service over http) and shares only the failure type
+    # with the chunk flow; the cpu cross encoder and its pool stay out of the search path
+    imported = imports_of(QUERY_PACKAGE / "flow_search.py")
+    assert "services.query.rerank_pool" not in imported
+    assert "services.query.rerank_onnx" not in imported
 
 
 # ---------------- requests inside, waiting for a permit, shed (M1-19 step C)

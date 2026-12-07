@@ -1,11 +1,20 @@
 # search-platform
 
-Streaming ingestion, hybrid retrieval (dense + BM25), learned ranking, a RAG shopping assistant with
-citations, and Spark analytics over Amazon ESCI product data.
-Built on Qdrant, Redpanda, Postgres, S3, Redis, FastAPI, gRPC, LightGBM and PySpark. Deployed on AWS (EKS) with
-Terraform, not running in production.
+Streaming ingestion, hybrid retrieval (dense + BM25), a GPU relevance model, a RAG shopping assistant with
+citations, and DuckDB + Arrow analytics over Amazon ESCI product data.
+Built on Qdrant, Redpanda, Postgres, S3, Redis, FastAPI, ONNX Runtime and DuckDB. Deployed on AWS with
+Terraform for benchmark sessions, not running in production.
 
-Status: design phase; no service code yet.
+## Ranking hot path
+
+```
+query -> fine-tuned BGE (dense) + BM25 -> Qdrant -> reciprocal rank fusion -> top 200
+      -> relevance service (DeBERTa-v3-base on the GPU, ESCI human labels) -> best first
+```
+
+Both the search route and the RAG route (`/v1/chunks`) use the fine-tuned retriever. The relevance service ranks
+product search only (any failure keeps the fusion order); RAG chunks keep the MiniLM cross encoder on the chunk
+text. See `services/relevance/README.md`.
 
 ## Answer model study
 

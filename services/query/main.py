@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import httpx
 import uvicorn
 from fastapi import FastAPI
 from prometheus_client import CollectorRegistry
@@ -14,6 +15,7 @@ from services.query.app import create_app
 from services.query.encoder import OnnxQueryEncoder
 from services.query.flow_chunks import ChunkFlow
 from services.query.flow_search import SearchFlow
+from services.query.relevance_client import RelevanceClient
 from services.query.rerank_pool import build_rerank_pool
 from services.query.search import QdrantSearch
 from services.query.settings import QuerySettings
@@ -33,7 +35,15 @@ def build(settings: QuerySettings | None = None) -> FastAPI:
     metrics.encode_queued.set_function(lambda: embedder.queued_jobs)
     encoder = OnnxQueryEncoder(embedder, settings.encode_timeout_s)
     search = QdrantSearch(qdrant_client, settings.qdrant_collection)
-    # None when no cross encoder is configured, rerank requests then fall back and say so
+    # the relevance service (gpu) orders product search when its url is set, None keeps the fusion
+    # order; the chunk flow always keeps the cpu cross encoder on the chunk text, None when none is
+    # configured (rerank requests then fall back and say so)
+    relevance_http = httpx.AsyncClient() if settings.relevance_url else None
+    relevance = (
+        RelevanceClient(relevance_http, settings.relevance_url, settings.relevance_timeout_s)
+        if relevance_http is not None and settings.relevance_url
+        else None
+    )
     rerank_pool = build_rerank_pool(settings, metrics)
 
     @asynccontextmanager
@@ -51,13 +61,15 @@ def build(settings: QuerySettings | None = None) -> FastAPI:
         finally:
             if rerank_pool is not None:
                 rerank_pool.close()
+            if relevance_http is not None:
+                await relevance_http.aclose()
             embedder.close()
             await qdrant_client.close()
 
     # readiness asks the one thing the service cannot work without, and never Postgres:
     # the query path does not depend on the metadata database
     return create_app(
-        SearchFlow(encoder, search, settings, metrics),
+        SearchFlow(encoder, search, settings, metrics, relevance),
         ChunkFlow(encoder, search, settings, metrics, rerank_pool),
         settings,
         metrics,
