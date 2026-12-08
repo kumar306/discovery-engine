@@ -1,0 +1,38 @@
+{
+ "benchmark_id": "hot-path-quality-vs-k",
+ "date_utc": "2026-12-08T05:34:53.732220+00:00",
+ "queries": 350,
+ "query_set": "350 selection queries (hold-out B, gate and test never read)",
+ "retriever": "fine-tuned bge-small dense + BM25, RRF k 60, top 300 each, 200 kept",
+ "ranker": "DeBERTa-v3-base s0 (deberta_X012_s0)",
+ "metric": "policy B nDCG@10 (unjudged removed)",
+ "ndcg_at_10": {
+  "fusion_only": 0.6968,
+  "deberta_k30": 0.7557,
+  "deberta_k50": 0.7613,
+  "deberta_k100": 0.7722,
+  "deberta_k200": 0.7773
+ },
+ "gain_vs_fusion_only_99": {
+  "deberta_k30": {
+   "mean": 0.0589,
+   "low": 0.0397,
+   "high": 0.0765
+  },
+  "deberta_k50": {
+   "mean": 0.0644,
+   "low": 0.0441,
+   "high": 0.0841
+  },
+  "deberta_k100": {
+   "mean": 0.0754,
+   "low": 0.053,
+   "high": 0.0986
+  },
+  "deberta_k200": {
+   "mean": 0.0804,
+   "low": 0.0564,
+   "high": 0.1053
+  }
+ }
+}

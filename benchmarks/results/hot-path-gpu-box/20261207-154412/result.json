@@ -1,0 +1,354 @@
+{
+ "benchmark_id": "hot-path-gpu-box",
+ "date_utc": "2026-12-07T15:44:15.130091+00:00",
+ "environment": {
+  "kind": "aws",
+  "region": "us-east-1",
+  "gpu_box": "g4dn.xlarge (1x T4, 4 vCPU, 16 GiB)",
+  "load_generator": "c7i.large, same subnet",
+  "tool": "k6 v2.2.0, constant VUs, closed model, 60 s per level"
+ },
+ "config": {
+  "retriever": "fine-tuned bge-small (onnx fp32), chunks_esci_ranker_ft",
+  "candidates_per_retriever": 300,
+  "relevance_candidates": 200,
+  "relevance": "DeBERTa-v3-base s0, onnx fp32, CUDA provider",
+  "relevance_runtime": "torch_fp16",
+  "timeouts": "RELEVANCE_TIMEOUT_S 1.0 (the service decides), QUERY_RELEVANCE_TIMEOUT_S 1.5 in the deberta arms"
+ },
+ "queries": "350 ESCI query texts (selection set), no labels",
+ "arms": {
+  "fusion_only": {
+   "env": {
+    "QUERY_RELEVANCE_URL": "\"\""
+   },
+   "k6": [
+    {
+     "label": "fusion_only",
+     "vus": 1,
+     "requests": 1049,
+     "rps": 17.5,
+     "p50_ms": 55,
+     "p95_ms": 73,
+     "p99_ms": 112,
+     "max_ms": 120,
+     "failed_share": 0,
+     "answered": 1049,
+     "fell_back": 0
+    },
+    {
+     "label": "fusion_only",
+     "vus": 4,
+     "requests": 1321,
+     "rps": 22,
+     "p50_ms": 177,
+     "p95_ms": 241,
+     "p99_ms": 257,
+     "max_ms": 278,
+     "failed_share": 0,
+     "answered": 1321,
+     "fell_back": 0
+    },
+    {
+     "label": "fusion_only",
+     "vus": 8,
+     "requests": 1338,
+     "rps": 22.2,
+     "p50_ms": 349,
+     "p95_ms": 489,
+     "p99_ms": 583,
+     "max_ms": 732,
+     "failed_share": 0,
+     "answered": 1338,
+     "fell_back": 0
+    },
+    {
+     "label": "fusion_only",
+     "vus": 16,
+     "requests": 1280,
+     "rps": 21.2,
+     "p50_ms": 688,
+     "p95_ms": 1296,
+     "p99_ms": 1718,
+     "max_ms": 2157,
+     "failed_share": 0,
+     "answered": 1280,
+     "fell_back": 0
+    }
+   ],
+   "box": {
+    "query_metrics": [],
+    "relevance_metrics": [
+     "relevance_score_seconds_count 20.0",
+     "relevance_score_seconds_sum 4.954752016002203",
+     "relevance_products_per_request_count 20.0",
+     "relevance_products_per_request_sum 1900.0",
+     "relevance_unknown_products_total 0.0",
+     "relevance_jobs_in_flight 0.0"
+    ],
+    "gpu": [
+     "Tesla T4, 1759 MiB, 15360 MiB, 0 %"
+    ],
+    "containers": [
+     "search-platform-box-query-1 306.3MiB / 15.42GiB 0.07%",
+     "search-platform-box-relevance-1 5.237GiB / 15.42GiB 0.12%",
+     "search-platform-box-qdrant-1 494.8MiB / 15.42GiB 0.03%"
+    ]
+   }
+  },
+  "deberta_k30": {
+   "env": {
+    "QUERY_RELEVANCE_CANDIDATES": "\"30\"",
+    "QUERY_RELEVANCE_TIMEOUT_S": "\"1.5\""
+   },
+   "k6": [
+    {
+     "label": "deberta_k30",
+     "vus": 1,
+     "requests": 435,
+     "rps": 7.2,
+     "p50_ms": 136,
+     "p95_ms": 147,
+     "p99_ms": 195,
+     "max_ms": 203,
+     "failed_share": 0,
+     "answered": 435,
+     "fell_back": 0
+    },
+    {
+     "label": "deberta_k30",
+     "vus": 4,
+     "requests": 725,
+     "rps": 12,
+     "p50_ms": 331,
+     "p95_ms": 353,
+     "p99_ms": 390,
+     "max_ms": 476,
+     "failed_share": 0,
+     "answered": 725,
+     "fell_back": 0
+    },
+    {
+     "label": "deberta_k30",
+     "vus": 8,
+     "requests": 1035,
+     "rps": 17.1,
+     "p50_ms": 514,
+     "p95_ms": 672,
+     "p99_ms": 737,
+     "max_ms": 841,
+     "failed_share": 0,
+     "answered": 1035,
+     "fell_back": 324
+    },
+    {
+     "label": "deberta_k30",
+     "vus": 16,
+     "requests": 978,
+     "rps": 16.1,
+     "p50_ms": 972,
+     "p95_ms": 1398,
+     "p99_ms": 1594,
+     "max_ms": 1795,
+     "failed_share": 0,
+     "answered": 978,
+     "fell_back": 262
+    }
+   ],
+   "box": {
+    "query_metrics": [
+     "query_stage_seconds_count{flow=\"search\",stage=\"relevance\"} 3410.0",
+     "query_stage_seconds_sum{flow=\"search\",stage=\"relevance\"} 755.3130031419969",
+     "query_relevance_fallback_total{reason=\"overloaded\"} 585.0",
+     "query_relevance_fallback_total{reason=\"error\"} 1.0"
+    ],
+    "relevance_metrics": [
+     "relevance_score_seconds_count 2844.0",
+     "relevance_score_seconds_sum 594.8085539810281",
+     "relevance_products_per_request_count 2844.0",
+     "relevance_products_per_request_sum 86620.0",
+     "relevance_unknown_products_total 0.0",
+     "relevance_refused_total{reason=\"overloaded\"} 585.0",
+     "relevance_jobs_in_flight 0.0"
+    ],
+    "gpu": [
+     "Tesla T4, 1759 MiB, 15360 MiB, 0 %"
+    ],
+    "containers": [
+     "search-platform-box-query-1 310.3MiB / 15.42GiB 0.08%",
+     "search-platform-box-relevance-1 5.238GiB / 15.42GiB 0.14%",
+     "search-platform-box-qdrant-1 505.8MiB / 15.42GiB 0.11%"
+    ]
+   }
+  },
+  "deberta_k50": {
+   "env": {
+    "QUERY_RELEVANCE_CANDIDATES": "\"50\"",
+    "QUERY_RELEVANCE_TIMEOUT_S": "\"1.5\""
+   },
+   "k6": [
+    {
+     "label": "deberta_k50",
+     "vus": 1,
+     "requests": 321,
+     "rps": 5.3,
+     "p50_ms": 186,
+     "p95_ms": 196,
+     "p99_ms": 241,
+     "max_ms": 250,
+     "failed_share": 0,
+     "answered": 321,
+     "fell_back": 0
+    },
+    {
+     "label": "deberta_k50",
+     "vus": 4,
+     "requests": 458,
+     "rps": 7.6,
+     "p50_ms": 526,
+     "p95_ms": 531,
+     "p99_ms": 536,
+     "max_ms": 696,
+     "failed_share": 0,
+     "answered": 458,
+     "fell_back": 0
+    },
+    {
+     "label": "deberta_k50",
+     "vus": 8,
+     "requests": 1030,
+     "rps": 17,
+     "p50_ms": 318,
+     "p95_ms": 841,
+     "p99_ms": 909,
+     "max_ms": 1314,
+     "failed_share": 0,
+     "answered": 1030,
+     "fell_back": 580
+    },
+    {
+     "label": "deberta_k50",
+     "vus": 16,
+     "requests": 984,
+     "rps": 16.2,
+     "p50_ms": 987,
+     "p95_ms": 1483,
+     "p99_ms": 1712,
+     "max_ms": 2172,
+     "failed_share": 0,
+     "answered": 984,
+     "fell_back": 529
+    }
+   ],
+   "box": {
+    "query_metrics": [
+     "query_stage_seconds_count{flow=\"search\",stage=\"relevance\"} 2946.0",
+     "query_stage_seconds_sum{flow=\"search\",stage=\"relevance\"} 838.9921510340173",
+     "query_relevance_fallback_total{reason=\"overloaded\"} 1109.0"
+    ],
+    "relevance_metrics": [
+     "relevance_score_seconds_count 4681.0",
+     "relevance_score_seconds_sum 1281.2147743609794",
+     "relevance_products_per_request_count 4681.0",
+     "relevance_products_per_request_sum 178470.0",
+     "relevance_unknown_products_total 0.0",
+     "relevance_refused_total{reason=\"overloaded\"} 1694.0",
+     "relevance_jobs_in_flight 0.0"
+    ],
+    "gpu": [
+     "Tesla T4, 1759 MiB, 15360 MiB, 0 %"
+    ],
+    "containers": [
+     "search-platform-box-query-1 312.8MiB / 15.42GiB 0.08%",
+     "search-platform-box-relevance-1 5.239GiB / 15.42GiB 0.13%",
+     "search-platform-box-qdrant-1 498.9MiB / 15.42GiB 4.87%"
+    ]
+   }
+  },
+  "deberta_k100": {
+   "env": {
+    "QUERY_RELEVANCE_CANDIDATES": "\"100\"",
+    "QUERY_RELEVANCE_TIMEOUT_S": "\"1.5\""
+   },
+   "k6": [
+    {
+     "label": "deberta_k100",
+     "vus": 1,
+     "requests": 192,
+     "rps": 3.2,
+     "p50_ms": 320,
+     "p95_ms": 330,
+     "p99_ms": 383,
+     "max_ms": 384,
+     "failed_share": 0,
+     "answered": 192,
+     "fell_back": 0
+    },
+    {
+     "label": "deberta_k100",
+     "vus": 4,
+     "requests": 237,
+     "rps": 3.9,
+     "p50_ms": 1030,
+     "p95_ms": 1068,
+     "p99_ms": 1072,
+     "max_ms": 1257,
+     "failed_share": 0,
+     "answered": 237,
+     "fell_back": 11
+    },
+    {
+     "label": "deberta_k100",
+     "vus": 8,
+     "requests": 1036,
+     "rps": 16.9,
+     "p50_ms": 267,
+     "p95_ms": 1283,
+     "p99_ms": 1335,
+     "max_ms": 1355,
+     "failed_share": 0,
+     "answered": 1036,
+     "fell_back": 871
+    },
+    {
+     "label": "deberta_k100",
+     "vus": 16,
+     "requests": 988,
+     "rps": 16.1,
+     "p50_ms": 793,
+     "p95_ms": 1842,
+     "p99_ms": 2050,
+     "max_ms": 2753,
+     "failed_share": 0,
+     "answered": 988,
+     "fell_back": 879
+    }
+   ],
+   "box": {
+    "query_metrics": [
+     "query_stage_seconds_count{flow=\"search\",stage=\"relevance\"} 2532.0",
+     "query_stage_seconds_sum{flow=\"search\",stage=\"relevance\"} 883.3059178890526",
+     "query_relevance_fallback_total{reason=\"overloaded\"} 1761.0"
+    ],
+    "relevance_metrics": [
+     "relevance_score_seconds_count 5452.0",
+     "relevance_score_seconds_sum 1818.77951419299",
+     "relevance_products_per_request_count 5452.0",
+     "relevance_products_per_request_sum 255570.0",
+     "relevance_unknown_products_total 0.0",
+     "relevance_refused_total{reason=\"overloaded\"} 3246.0",
+     "relevance_refused_total{reason=\"timeout\"} 209.0",
+     "relevance_jobs_in_flight 0.0"
+    ],
+    "gpu": [
+     "Tesla T4, 1765 MiB, 15360 MiB, 0 %"
+    ],
+    "containers": [
+     "search-platform-box-query-1 307.2MiB / 15.42GiB 0.07%",
+     "search-platform-box-relevance-1 5.24GiB / 15.42GiB 0.12%",
+     "search-platform-box-qdrant-1 508.6MiB / 15.42GiB 0.03%"
+    ]
+   }
+  }
+ }
+}

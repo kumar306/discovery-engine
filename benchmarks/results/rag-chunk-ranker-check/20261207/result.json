@@ -1,0 +1,11 @@
+{
+ "queries": 350,
+ "same_chunks_in_both_arms": 350,
+ "nDCG@10 MiniLM": 0.5126,
+ "nDCG@10 DeBERTa": 0.5619,
+ "diff": 0.0493,
+ "low99": 0.0239,
+ "high99": 0.0762,
+ "better": 185,
+ "worse": 125
+}

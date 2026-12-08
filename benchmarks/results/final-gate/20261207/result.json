@@ -1,0 +1,12 @@
+{
+ "gate_queries": 1000,
+ "PolicyB@200 baseline (DeBERTa s0 + served retriever)": 0.7545,
+ "PolicyB@200 final (DeBERTa s0 + fine-tuned retriever)": 0.7682,
+ "diff": 0.0137,
+ "low99": 0.007,
+ "high99": 0.0214,
+ "better": 174,
+ "worse": 86,
+ "meets +0.0216 with interval above zero": false,
+ "final reaches 0.80": false
+}
