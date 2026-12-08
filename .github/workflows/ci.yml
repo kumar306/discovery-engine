@@ -36,9 +36,15 @@ jobs:
           enable-cache: true
       - name: install the locked dependencies
         run: uv sync
-      # make test = ruff check, ruff format --check, mypy --strict, then the unit tests
-      - name: lint, types and unit tests
-        run: make test
+      # make test split in two: ruff check, ruff format --check, mypy --strict, then the unit tests
+      # with coverage; the total goes to the job summary and the job fails under 85%. shell: bash
+      # turns on pipefail, so a failing pytest is not hidden behind tee
+      - name: lint, types and unit tests with coverage
+        shell: bash
+        run: |
+          make lint typecheck
+          uv run pytest --cov=services --cov=libs --cov=eval --cov-report=term --cov-fail-under=85 | tee coverage.txt
+          grep TOTAL coverage.txt >> "$GITHUB_STEP_SUMMARY"
 
   # the integration and crash tests on the same compose stack as make up, a real postgres, kafka,
   # qdrant and s3, it starts only when the cheap job above has passed
