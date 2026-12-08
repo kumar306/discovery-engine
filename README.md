@@ -1,154 +1,193 @@
-# search-platform
+# Discovery Engine
 
-Product search and a small shopping assistant on the Amazon ESCI dataset. It covers ingestion, hybrid
-retrieval (dense + BM25), a fine-tuned DeBERTa ranker on a GPU, RAG with citations, and a Terraform
-deployment on AWS.
+[![ci](https://github.com/kumar306/discovery-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/kumar306/discovery-engine/actions/workflows/ci.yml)
+[![quality](https://github.com/kumar306/discovery-engine/actions/workflows/quality.yml/badge.svg)](https://github.com/kumar306/discovery-engine/actions/workflows/quality.yml)
 
-Stack: Python, FastAPI, Qdrant, Redpanda (Kafka), Postgres, S3, PyTorch / ONNX Runtime, DuckDB + Arrow, Docker,
-Terraform, k6.
+A production-style product discovery platform combining hybrid retrieval, neural reranking, RAG, and resilient
+fallback on AWS.
+
+Built on the Amazon ESCI dataset (shopping queries with human relevance labels).
+
+Stack: Python 3.12, FastAPI, Qdrant, Redpanda, Postgres, S3, PyTorch, ONNX Runtime, DuckDB, Arrow,
+Docker Compose, Terraform, k6.
 
 ![architecture](diagrams/architecture.png)
 
-## How it works
+## Status
 
-**Write path.** Products come in through the ingest API. The body goes to S3, and the metadata and an outbox row
-go to Postgres in the same transaction. A relay pushes the outbox to Redpanda, and the embed worker picks it up.
-It chunks the product, embeds it (BGE-small for dense, BM25 for sparse) and writes it to Qdrant.
+| Component | Status | Runs on |
+|---|---|---|
+| Search: query service, relevance service (DeBERTa), Qdrant | deployed | AWS, g4dn.xlarge via Terraform |
+| Write path: ingest API, Postgres outbox, S3, Redpanda, embed worker | tested, not deployed | Docker Compose (local and CI) |
+| RAG shopping assistant | evaluated offline, not deployed | local |
+| LightGBM click ranker | experimental, simulated clicks | branch `feat/click-loop-ranker` |
 
-**Search.** The query service pulls 300 results from the dense index and 300 from BM25, merges them with
-reciprocal rank fusion, and keeps the top 200. The top 30 then go to the relevance service, a DeBERTa-v3 cross
-encoder fine-tuned on ESCI's labels, which runs on the GPU and puts them in a better order. If the GPU is slow
-or down, search skips that step and returns the fused order, so a search never fails because of the model.
+No real user traffic. AWS numbers come from synthetic load (k6).
 
-**Shopping assistant.** The rag service gets chunks from the query service, reranks them with a small MiniLM
-model, and sends the best ones to Claude Haiku. Every citation in the answer is checked in code, and citations
-to chunks the model never saw are dropped.
+## Architecture
+
+### Write path
+
+The ingest API stores the product body in S3 (claim check) and writes the metadata and an outbox row to Postgres
+in one transaction. An outbox relay publishes to Redpanda. The embed worker chunks each product, computes
+BGE-small dense and BM25 sparse vectors, stages the points in Qdrant and then commits them, so a half-indexed
+product is never searchable.
+
+### Search
+
+1. 300 candidates from the dense index, 300 from BM25.
+2. Reciprocal rank fusion (k = 60), top 200 kept.
+3. Top 30 rescored by a DeBERTa-v3-base cross encoder fine-tuned on ESCI labels (fp16 on a T4).
+4. If step 3 times out (0.4 s), is overloaded or fails, the fusion order is returned as is.
+
+### Shopping assistant
+
+`rag` asks `query` for chunks (`POST /v1/chunks` with `rerank: true`). `query` reranks them with a MiniLM cross
+encoder and the top chunks go into the prompt for Claude Haiku. Citations are validated in code, and any citation
+pointing at a chunk outside the prompt is dropped.
 
 ## Results
 
-Quality is nDCG@10 against ESCI's human labels (Exact / Substitute / Complement / Irrelevant). The raw numbers are
-in [`benchmarks/results/`](benchmarks/results/).
+Raw numbers: [`benchmarks/results/`](benchmarks/results/). Quality metric is nDCG@10 on the ESCI labels (Exact,
+Substitute, Complement, Irrelevant).
 
-### Search quality
+### Ranking quality
 
-On 350 queries the models never trained on:
+350 held-out queries, December 2026:
 
-| What runs | nDCG@10 |
+| Pipeline | nDCG@10 |
 |---|---|
 | Retrieval only (dense + BM25) | 0.697 |
-| + DeBERTa on the top 30 **(deployed)** | **0.756** |
-| + DeBERTa on the top 50 | 0.761 |
-| + DeBERTa on the top 100 | 0.772 |
-| + DeBERTa on all 200 | 0.777 |
+| + DeBERTa, top 30 (deployed) | 0.756 |
+| + DeBERTa, top 50 | 0.761 |
+| + DeBERTa, top 100 | 0.772 |
+| + DeBERTa, top 200 | 0.777 |
 
 ![search quality](benchmarks/charts/quality-vs-k.png)
 
-Reranking deeper helps a little more, but the GPU cost grows fast (see below), so I went with 30.
+Rerank depth is 30. Going deeper adds little quality and the GPU time grows with every extra product (latency
+table below).
 
-I also fine-tuned the retriever (BGE-small) on ESCI. It now gets more of the exact-match products into the top
-200: 87.6% instead of 84.5%.
+Retriever fine-tuning (BGE-small on ESCI): share of exact-match products in the top 200 went from 84.5% to 87.6%.
 
-For a final check, I kept 1,000 queries aside the whole time and ran the finished system on them once at the end.
-The fine-tuned retriever took nDCG@10 from 0.755 to 0.768 there.
+Final hold-out (1,000 queries, evaluated once at the end): nDCG@10 0.755 with the stock retriever, 0.768 with the
+fine-tuned one.
 
-### Latency on AWS
+### Latency
 
-Everything runs on one g4dn.xlarge (4 vCPUs, one T4 GPU). k6 sends the load from a second machine.
+Setup (2026-12-07, us-east-1):
 
-| Setup | 1 user: p50 / p95 | 1 user: req/s | 4 users: p95 | 4 users: req/s |
+- system under test: g4dn.xlarge (4 vCPU, 16 GiB, 1x T4), Docker Compose
+- load: k6 v2.2.0 from a c7i.large in the same subnet, closed model (constant VUs), 60 s per level, 350 ESCI
+  query texts
+- relevance timeout raised to 1.5 s for this run, so no fallbacks
+
+| Pipeline | 1 VU p50 / p95 | 1 VU req/s | 4 VU p95 | 4 VU req/s |
 |---|---|---|---|---|
 | Retrieval only | 55 / 73 ms | 17.5 | 241 ms | 22 |
-| **DeBERTa top 30** | **136 / 147 ms** | **7.2** | 353 ms | 12 |
+| DeBERTa top 30 | 136 / 147 ms | 7.2 | 353 ms | 12 |
 | DeBERTa top 50 | 186 / 196 ms | 5.3 | 531 ms | 7.6 |
 | DeBERTa top 100 | 320 / 330 ms | 3.2 | 1,068 ms | 3.9 |
 
 ![load test](benchmarks/charts/load-test.png)
 
-A few takeaways:
+- With reranking on, the GPU is the bottleneck. PyTorch fp16 is about 3x faster than ONNX fp32 on the T4.
+- Retrieval alone saturates at about 22 req/s on 4 vCPUs.
+- One T4 sustains about 12 reranked searches/s.
 
-- The GPU is the bottleneck. Switching from ONNX fp32 to PyTorch fp16 made the model about 3x faster. Past that,
-  it's raw GPU compute: one T4 scores about 12 searches a second.
-- Retrieval alone maxes out around 22 req/s on 4 CPUs.
+### Fallback tuning
 
-### Tuning the GPU limit
+The relevance stage has two limits: the timeout on the query side and the number of concurrent jobs the relevance
+service accepts. Hitting either one returns the fusion order. The first values (0.1 s, 2 jobs) were compared with
+0.4 s, 4 jobs on 2026-12-08 (same setup, 90 s per level, Prometheus and Grafana on the box):
 
-Search only waits so long for the GPU, and the relevance service only takes so many jobs at once. If either
-limit is hit, the search skips reranking and returns the retrieval order. I first set them tight (0.1 s, 2 jobs)
-to keep latency flat, then load tested that with Prometheus and Grafana running on the box:
-
-| Users | 0.1 s, 2 jobs | 0.4 s, 4 jobs **(deployed)** |
+| VUs | 0.1 s, 2 jobs | 0.4 s, 4 jobs (deployed) |
 |---|---|---|
 | 1 | p95 144 ms, 7.4/s, 100% reranked | p95 145 ms, 7.4/s, 100% reranked |
-| 4 | p95 341 ms, 17/s, 22% reranked | p95 348 ms, 12.1/s, **100% reranked** |
+| 4 | p95 341 ms, 17/s, 22% reranked | p95 348 ms, 12.1/s, 100% reranked |
 | 8 | p95 575 ms, 18.8/s, 22% reranked | p95 641 ms, 17.8/s, 67% reranked |
 | 16 | p95 1,382 ms, 17.3/s, 25% reranked | p95 1,380 ms, 16.5/s, 71% reranked |
 
-The tight setting skipped the GPU for most searches once there was any load, and it didn't even buy lower
-latency, because by then the CPU was the limit. With 0.4 s and 4 jobs (one running, three waiting), every search
-gets reranked up to about 12 searches/s. Past that the GPU is full, and the extra searches fall back instead of
-piling up. No errors at any level in either run.
+With 0.1 s and 2 jobs, 75 to 78% of searches skipped the GPU from 4 VUs up, with no latency gain, since the CPU
+was already the limit at that point. With 0.4 s and 4 jobs (1 running, 3 queued), every search is reranked up to
+the T4's capacity of about 12/s, and the excess falls back to fusion order. Zero errors in both runs.
 
 ![grafana](benchmarks/charts/grafana/tuned/dashboard.png)
 
-That's the Grafana dashboard from the 0.4 s run. The dashed lines mark the jump to 1, 4, 8 and 16 users. The
-tight run's dashboard is in [`benchmarks/charts/grafana/tight`](benchmarks/charts/grafana/tight).
+Grafana, 0.4 s run. Dashed lines mark the load steps (1, 4, 8, 16 VUs). Dashboard for the 0.1 s run:
+[`benchmarks/charts/grafana/tight`](benchmarks/charts/grafana/tight).
 
 ### Shopping assistant
 
-On 200 questions with Claude Haiku, all 200 got answers with zero broken citations, and 88% of the facts I could
-check against the product data were right. I also compared Haiku with Gemini Flash Lite, and Haiku stayed.
+Offline eval, 2026-11-07, run locally, Claude Haiku, 200 questions:
+
+| Metric | Value |
+|---|---|
+| Questions answered | 200 / 200 |
+| Broken citations | 0 |
+| Checkable facts correct | 88% |
+
+Gemini Flash Lite was evaluated as an alternative. Haiku was kept.
 
 ## Deployment
 
 ![aws](diagrams/aws.png)
 
-The Terraform in [`deploy/terraform/gpu-box`](deploy/terraform/gpu-box) keeps it cheap:
+Terraform in [`deploy/terraform/gpu-box`](deploy/terraform/gpu-box):
 
-- the default VPC, so there's no NAT gateway or load balancer to pay for;
-- the AWS Deep Learning AMI, so the GPU drivers are already there;
-- the models and the Qdrant snapshot in S3;
-- SSM for access, so no SSH and no open ports.
+- default VPC, no NAT gateway or load balancer
+- AWS Deep Learning AMI (NVIDIA drivers preinstalled)
+- models and the Qdrant snapshot pulled from S3 at boot
+- access through SSM Session Manager, no SSH, no inbound ports
+- instances self-terminate after 5 hours
 
-Each box shuts itself down after 5 hours, so I can't forget one running. A full benchmark session cost about $2.
+One full benchmark session costs about $2. EKS across 3 AZs was the original plan. It was dropped for a single
+box, as there is no real traffic to justify it.
 
-I originally planned EKS across 3 AZs, but for a project with no real traffic that's paying for nothing. So it's
-one box, and the scaling plan is below.
+### Scaling (estimates, not load tested)
 
-### Scaling it up
+- 10x (about 100 searches/s): stateless query replicas behind a load balancer. 8 to 10 T4s at about 12 reranked
+  searches/s each, or fewer larger GPUs (A10G, L4) with request batching. Qdrant replicas.
+- 100x: EKS with an autoscaling GPU node pool, Qdrant sharded and replicated across 3 AZs, a model server with
+  dynamic batching (Triton), a distilled reranker, caching for frequent queries.
 
-- **10x (about 100 searches/s):** the query service is stateless, so run more copies behind a load balancer. One
-  T4 handles about 12 searches/s with reranking, so you'd need about 8 to 10 of them, or fewer bigger GPUs (A10G,
-  L4) that batch requests together. Add Qdrant replicas.
-- **100x:** EKS with an autoscaling GPU node pool, Qdrant sharded and replicated across 3 AZs, a model server with
-  dynamic batching (e.g. Triton), a smaller distilled model, and a cache for popular queries.
+## Tests and CI
 
-## Run it locally
+- [`ci`](https://github.com/kumar306/discovery-engine/actions/workflows/ci.yml), on every push to `main` and every
+  PR: ruff, mypy `--strict`, about 2,100 unit tests, then integration and crash tests against the Compose stack
+  (Postgres, Redpanda, Qdrant, S3 through Moto).
+- Unit test line coverage is written to the CI job summary (89% on 2026-12-08). The job fails below 85%.
+- Crash tests kill the embed worker before every call it makes, redeliver the message, and assert that the end
+  state matches a clean run and that no partially indexed product was ever visible to search.
+- [`quality`](https://github.com/kumar306/discovery-engine/actions/workflows/quality.yml): builds a small ESCI
+  index and fails if retrieval quality drops more than 2% below the stored baseline. Runs when retrieval or eval
+  code changes.
+
+## Running locally
 
 ```bash
-uv sync                  # install dependencies
-uv run pytest            # about 2,100 unit tests, no Docker needed
-make up                  # start Redpanda, Qdrant, Postgres and the rest in Docker
-make test-integration    # tests against the real containers
-make data                # build a small ESCI dataset in ./data
+uv sync                  # dependencies
+uv run pytest            # unit tests, no Docker
+make up                  # Redpanda, Qdrant, Postgres, S3 (Moto) in Docker
+make test-integration    # against the running stack
+make data                # small ESCI sample into ./data
 ```
 
-The relevance service has its own README: [`services/relevance/README.md`](services/relevance/README.md).
+Relevance service details: [`services/relevance/README.md`](services/relevance/README.md).
 
-## Repo layout
+## Layout
 
 ```
 services/      ingest, embed, query, relevance, rag
-libs/          shared code: schemas, embedding, timeouts and retries, metrics
+libs/          schemas, embedding, timeouts and retries, metrics
 eval/          datasets, metrics, benchmark scripts
 deploy/        docker, compose, terraform, migrations
 benchmarks/    results and charts
-diagrams/      draw.io files
+diagrams/      draw.io sources
 ```
 
-## What's next
+## Next
 
-- **Learning from clicks:** a LightGBM ranker trained on clicks, with DuckDB + Arrow for the click log, is on the
-  `feat/click-loop-ranker` branch. I'll merge it once there are real clicks to train on.
-- **DeBERTa for the assistant:** it also beat MiniLM on the RAG chunks (0.562 vs 0.513), so that's an easy next
-  swap.
-- Dashboards, alerts, chaos tests and multi-AZ.
+- Merge the LightGBM click ranker (`feat/click-loop-ranker`) once real click data exists.
+- Replace MiniLM with DeBERTa for RAG chunk reranking (nDCG@10 0.562 vs 0.513 on RAG chunks).
+- Alerts, chaos testing, multi-AZ.
