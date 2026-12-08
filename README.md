@@ -65,6 +65,31 @@ Substitute, Complement, Irrelevant).
 
 ![search quality](benchmarks/charts/quality-vs-k.png)
 
+Two of the 350 queries, top 5 before and after reranking. Picked because the difference is easy to see; the
+average effect is the table above. Labels are ESCI's (Exact, Substitute, Complement, Irrelevant). Titles
+shortened. Product titles and labels from the
+[Shopping Queries Dataset](https://github.com/amazon-science/esci-data) (Apache 2.0).
+
+`dyson v10`
+
+| # | Retrieval only | DeBERTa top 30 |
+|---|---|---|
+| 1 | Complement: Energup replacement 3000mAh V10 Dyson battery | Exact: Dyson V10 Animal Cordfree Vacuum Cleaner (Renewed) |
+| 2 | Complement: LhhTing replacement V10 filters for Dyson V10 | Exact: Dyson Cyclone V10 Animal Cordless Stick Vacuum Cleaner |
+| 3 | Complement: Replacement V10 filters for Dyson V10 | Exact: Dyson Cyclone V10 Total Clean+ with Mini Motorized Tool |
+| 4 | Complement: Dyson V10 Docking Station | Substitute: Dyson Cyclone V10 Animal Pro with 15 Tools |
+| 5 | Exact: Dyson Cyclone V10 Total Clean+ with Mini Motorized Tool | Complement: Replacement V10 filters for Dyson V10 |
+
+`c4 without creatine`
+
+| # | Retrieval only | DeBERTa top 30 |
+|---|---|---|
+| 1 | Irrelevant: C4 Ultimate Pre Workout Powder, Sour Batch Bros | Exact: C4 Ripped Pre Workout Capsules, Creatine Free |
+| 2 | Irrelevant: C4 Original Pre Workout Powder, Fruit Punch | Exact: C4 Ripped Pre Workout Powder, Creatine Free |
+| 3 | Exact: C4 Ripped Pre Workout Capsules, Creatine Free | Exact: Cellucor C4 Ultimate Shred Pre Workout Powder |
+| 4 | Exact: C4 Ultimate Pre Workout Powder, Cherry Limeade | Exact: C4 Ripped Sport Pre Workout Powder, Fruit Punch |
+| 5 | Exact: C4 Ripped Pre Workout Powder, Creatine Free | Not labelled: C4 Ultimate Power P6 Pre Workout Powder, Cherry Pie |
+
 Rerank depth is 30. Going deeper adds little quality and the GPU time grows with every extra product (latency
 table below).
 
