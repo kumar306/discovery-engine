@@ -28,9 +28,10 @@ class RelevanceSettings(HealthSettings):
     # the most products one request may ask about; search sends 200
     max_products: PositiveInt = 300
     # requests inside the model at once, running or queued; a full house answers 503 at once.
-    # one gpu runs one call at a time: one running and one waiting; a deeper queue only ends in
-    # the caller's timeout (benchmark 2026-12-07)
-    max_inflight: PositiveInt = 2
+    # one gpu runs one call at a time (about 82 ms for 30 products), so 4 is one running and
+    # three waiting, about 330 ms for the last one. aws load test 2026-12-08: at 4 users every
+    # search was reranked; with 2, only 22% were
+    max_inflight: PositiveInt = 4
     # the whole score of one request, queue wait included, then 503 and the caller falls back
     timeout_s: PositiveFloat = 1.0
     # loading the model and the product fields may take this long, then the process stops

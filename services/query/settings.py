@@ -69,11 +69,12 @@ class QuerySettings(IndexSettings, HealthSettings):
     # keeps the fusion order. search sends its first relevance_candidates fused products. the chunk
     # flow never uses it: it judges a whole product, not which chunk answers a question
     relevance_url: str | None = None
-    # the whole call, then the fusion order stays. set from the aws benchmark (2026-12-07, one
-    # T4, fp16): retrieval takes about 60 to 75 ms at p95, scoring 30 products about 82 ms, so the
-    # relevance stage gets 0.1 s and search stays near its 150 ms budget at any load: under
-    # overload it answers in fusion order instead of queueing
-    relevance_timeout_s: PositiveFloat = 0.1
+    # the whole call, queue wait included, then the fusion order stays. set from the aws load
+    # test (2026-12-08, one T4, fp16, top 30): 0.4 s covers one job running and three waiting,
+    # so up to 4 users every search is reranked (p95 348 ms); with 0.1 s and 2 jobs only 22%
+    # were. past about 12 searches a second the gpu is full and the extra searches answer in
+    # fusion order instead of queueing
+    relevance_timeout_s: PositiveFloat = 0.4
     # products of the fusion order sent to be scored. the cost is about 2.5 ms per product on a
     # T4 in fp16; measured: 30 gives p95 147 ms at about 7 searches a second (nDCG@10 0.756 on the
     # selection queries, 0.777 at 200, 0.697 with no relevance stage). the retrievers must return

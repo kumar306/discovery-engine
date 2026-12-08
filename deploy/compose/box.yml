@@ -45,7 +45,7 @@ services:
       QUERY_QDRANT_COLLECTION: chunks_esci_ranker_ft
       QUERY_DENSE_MODEL: local/bge-small-en-v1.5-esci-ft
       QUERY_DENSE_MODEL_PATH: /models/bge
-      # DeBERTa ranks the first 30 fused products with a 0.1 s limit (the service defaults, set
+      # DeBERTa ranks the first 30 fused products with a 0.4 s limit and 4 jobs in flight (the service defaults, set
       # from the benchmark); each retriever returns 300, as in the evaluation; rollback: unset the url
       QUERY_RELEVANCE_URL: http://relevance:8020
       QUERY_CANDIDATES_PER_RETRIEVER: "300"
