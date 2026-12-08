@@ -13,16 +13,15 @@ Docker Compose, Terraform, k6.
 
 ![architecture](diagrams/architecture.png)
 
-## Status
+## Production delta
 
-| Component | Status | Runs on |
+| Area | Today (repo / benchmark) | Day-1 real traffic |
 |---|---|---|
-| Search: query service, relevance service (DeBERTa), Qdrant | deployed | AWS, g4dn.xlarge via Terraform |
-| Write path: ingest API, Postgres outbox, S3, Redpanda, embed worker | tested, not deployed | Docker Compose (local and CI) |
-| RAG shopping assistant | evaluated offline, not deployed | local |
-| LightGBM click ranker | experimental, simulated clicks | branch `feat/click-loop-ranker` |
-
-No real user traffic. AWS numbers come from synthetic load (k6).
+| State and stream | Postgres + Redpanda in Compose, dead letter topic | Managed DB and replicated broker, backups |
+| Write/read isolation | Not load tested together | Throttle upserts, watch Qdrant p95 during HNSW merges |
+| Relay and worker recovery | Idempotent replay, offset committed after indexing, crash tested in CI | S3 orphan sweep, consumer lag alerts |
+| GPU tier | 1 T4 on AWS, about 12 reranked searches/s, fusion fallback at 0.4 s | Autoscaled replicas, keep the fusion fallback |
+| Shopping assistant | rag service in Compose, 200-question offline eval | Deploy beside query, rate and spend limits on LLM calls |
 
 ## Architecture
 
